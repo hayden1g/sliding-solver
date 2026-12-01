@@ -1,0 +1,7 @@
+bin/
+pdb/
+build/
+.venv/
+__pycache__/
+*.pyc
+CLAUDE.local.md

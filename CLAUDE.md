@@ -1,0 +1,54 @@
+# CLAUDE.md — sliding-solver
+
+Project: a solver for large sliding puzzles (6x6–10x10) that gets as close to optimal as possible,
+in single-tile moves (STM). Owner: Hayden (competitive speedslider). C++ for search, Python/PyTorch
+for the learned heuristic.
+
+Machine-specific setup (GPU, driver, install commands, local paths) lives in `CLAUDE.local.md`,
+which is gitignored and loaded after this file when present.
+
+## Rules that matter
+- **Never report a move count that hasn't been replayed.** Every solution goes through
+  `sp::verify` (C++) and `summarize.py` (Python) before it counts. Report solved/attempted too.
+- Benchmarks use the fixed sets in `data/` only (`uniform_NxN.txt`, seed `n*1000003+i`;
+  `korf50_5x5.txt` with known optimal lengths). The checked-in files ARE the benchmark: never
+  regenerate or reorder them (`gen_sets` output depends on the standard library's
+  `uniform_int_distribution`). Verify with `cd data && sha256sum -c SHA256SUMS`.
+- Metrics: mean moves, moves/MD (ratio of sums), median ratio, solved count, sec/board, and
+  excess over optimal where known (4x4 via `opt4`, Korf-50 for 5x5).
+- Conventions: goal = tiles 1..n²-1 row-major, blank bottom-right; boards written `1 2 3/4 5 6/7 8 0`;
+  move letters = direction the TILE moves (U D L R).
+- Any incremental update (heuristic, hash) needs a random-walk check against full recomputation
+  (see `BEAM_CHECK` in `beam_baseline.cpp`).
+- Results must be identical across compilers: no step may depend on standard-library tie-breaking
+  (the beam layer is fully sorted by score, then hash).
+
+## Build
+- Linux/WSL/MSYS2: commands in README.md (`g++ -O3 -march=native -std=c++17 [-fopenmp]`).
+- Windows (MSVC): `cmake -B build && cmake --build build --config Release` -> binaries in
+  `build\Release\`. Code avoids GCC-only builtins and POSIX calls so MSVC works.
+- GPU: training code uses PyTorch device `"cuda"` (ROCm builds expose AMD GPUs the same way).
+  Smoke test and throughput benchmark: `python train/gpu_check.py`.
+
+## Status (Nov 30 2026)
+Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). See `results/summary.md`.
+- 4x4: 0.22 moves over optimal on average, optimal on 90/100.
+- 5x5 Korf-50: 106.26 vs optimal 100.78 (+5.5).
+- moves/MD: 1.41 (5x5), 1.43 (6x6), 1.46 (7x7), 1.50 (8x8), 1.58 (9x9, 49/50 solved), 1.80 (10x10, 47/50).
+- 5x5+ results predate the sorted beam layer (earlier g++ build); regenerate them with the current
+  `beam_baseline`. 4x4 is already regenerated and matches the g++ solutions exactly.
+- `polish` (exact IDA* windows 12–100, MD+LC bound, 3M nodes/window, 30 s/board) on beam output saves
+  0.5 (5x5 Korf-50, excess over optimal 5.48 -> 4.96), 1.4 (6x6), 5.0 (8x8), 119 (10x10, mostly the
+  runaway solutions) moves. Takeaway: beam solutions are already optimal over short windows; the
+  remaining excess is long-range, so the lever is better guidance (the network), plus stronger window
+  bounds so windows >100 can be searched exactly.
+
+## Plan
+1. Polishing loop: exact-window version done (`src/polish.cpp`). Still to add: bounded-beam windows
+   for long stretches, stronger window bounds (walking distance / learned).
+2. Training data: exact 4x4 distances (`opt4`), Korf-50, polished solutions from 6x6+.
+3. "Excess field" network: fully convolutional; per-cell inputs = tile goal offset (dx, dy), blank,
+   wall distance, cheap analytic features; output = per-cell excess, sum + MD = predicted distance.
+   Train small boards, run on 10x10. Used as beam heuristic and inside LNS.
+4. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
+   to report a certified gap per board.

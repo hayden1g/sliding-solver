@@ -1,0 +1,80 @@
+# slide — large sliding-puzzle solver workbench
+
+Goal: near-optimal single-tile-move (STM) solutions for 6x6–10x10, measured honestly against
+ground truth where it exists and against lower bounds where it doesn't.
+
+This is step 1 of the plan: a verified core, fixed benchmark sets, an exact 4x4 solver, 5x5 ground
+truth, and a strong classical beam-search baseline to beat.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/core.hpp` | Board, moves, solvability, seeded uniform random boards, Manhattan distance, admissible linear conflict, solution verifier |
+| `src/test_core.cpp` | Exhaustive 3x3 check (181,440 states, God's number 31, MD+LC never exceeds true distance), parity and parsing tests |
+| `src/gen_sets.cpp` | How `data/uniform_NxN.txt` were generated (board i of size n uses seed `n*1000003+i`); output depends on the standard library, so the checked-in files are canonical |
+| `src/opt4.cpp` | Exact 4x4 solver: IDA* + additive 6-6-3 pattern databases, maxed with the transposed board |
+| `src/beam_baseline.cpp` | Layered beam search baseline (see header comment for exact scoring) |
+| `src/polish.cpp` | Shortens solutions by exact IDA* re-solving of windows s_i -> s_j (MD+LC to an arbitrary target), node budget per window |
+| `train/gpu_check.py` | PyTorch GPU smoke test and small-CNN throughput benchmark |
+| `summarize.py` | Re-verifies every solution in Python and writes `results/summary.md` |
+| `data/korf50_5x5.txt` | Korf & Felner's 50 random 24-puzzle instances (optimal lengths in `korf50_5x5_optimal.csv`), converted to our goal convention |
+| `results/` | CSVs with every solution string, logs, summary |
+
+## Conventions
+
+* Goal: tiles `1..n²-1` row-major, blank bottom-right. Boards are written `1 2 3/4 5 6/7 8 0`.
+* Move letters are the direction the **tile** moves (`U D L R`), one letter = one STM move.
+* Korf's instances use a blank-top-left goal; they are converted by a 180° rotation with tile
+  `v -> n²-v`, which preserves optimal length.
+* The files in `data/` **are** the benchmark: do not regenerate them. `gen_sets` uses
+  `std::uniform_int_distribution`, whose output differs between standard libraries, so rerunning it
+  on another compiler gives different boards. Check your copy with `cd data && sha256sum -c SHA256SUMS`.
+
+## Build and run
+
+Linux / WSL / MSYS2 (needs g++ with OpenMP):
+
+```bash
+mkdir -p bin results
+(cd data && sha256sum -c SHA256SUMS)                            # data/ is canonical; never regenerate it
+g++ -O3 -march=native -std=c++17 src/test_core.cpp -o bin/test_core && ./bin/test_core
+g++ -O3 -march=native -std=c++17 src/gen_sets.cpp -o bin/gen_sets      # reference only; don't write over data/
+g++ -O3 -march=native -std=c++17 src/opt4.cpp -o bin/opt4
+g++ -O3 -march=native -std=c++17 -fopenmp src/beam_baseline.cpp -o bin/beam_baseline
+g++ -O3 -march=native -std=c++17 -fopenmp src/polish.cpp -o bin/polish
+
+./bin/opt4 data/uniform_4x4.txt results/opt_4x4.csv pdb          # builds PDBs once (~30 s)
+./bin/beam_baseline data/uniform_8x8.txt results/beam_W1e4_8x8.csv 10000 14
+BEAM_CHECK=1 ./bin/beam_baseline data/uniform_8x8.txt /dev/null      # incremental-scoring self-test
+./bin/polish data/uniform_6x6.txt results/beam_W1e4_6x6.csv results/polish_6x6.csv 30 3000000 12,20,28,36,44,60,80,100
+python3 summarize.py
+```
+
+Or `cmake -B build && cmake --build build`.
+
+`beam_baseline <boards> <out.csv> [W=10000] [K=14] [first=0] [count=all]`: W is beam width, K the
+depth of the backward "endings" table.
+
+## Correctness checks in place
+
+* 3x3 exhaustive BFS reproduces 181,440 states and God's number 31.
+* `opt4` reproduces Korf's published optimal lengths (57, 55, 59 for his instances 1–3) and every
+  solution is replayed; MD+LC is checked never to exceed the optimum.
+* Beam incremental scoring matches full recomputation on 20,000-move random walks (4x4, 6x6, 10x10).
+* Every solution is replayed in C++ and again in Python before it is counted.
+* Beam results are bit-identical across g++ and MSVC: each beam layer is sorted by score, then by
+  state hash, so no step depends on standard-library tie-breaking. Checked on the 4x4 set (identical
+  solution strings). The 5x5+ files in `results/` came from the earlier g++ build without this sort
+  and will be regenerated with this version.
+* `data/SHA256SUMS` pins the benchmark files.
+
+## Credits
+
+* Beam baseline: scoring and search structure adapted from daanbe's sliding-puzzle solver (JS port: https://github.com/dphdmn/daanbotjs).
+* Korf/Felner 50 instances: R. E. Korf and A. Felner, "Disjoint pattern database heuristics",
+  Artificial Intelligence 134 (2002); list taken from `fuzxxl/24puzzle` (`doc/korf.txt`).
+
+## License
+
+MIT, see [LICENSE](LICENSE).

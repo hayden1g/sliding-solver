@@ -30,16 +30,16 @@ which is gitignored and loaded after this file when present.
 - GPU: training code uses PyTorch device `"cuda"` (ROCm builds expose AMD GPUs the same way).
   Smoke test and throughput benchmark: `python train/gpu_check.py`.
 
-## Status (Nov 30 2026)
+## Status (Dec 1 2026)
 Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). See `results/summary.md`.
 - 4x4: 0.22 moves over optimal on average, optimal on 90/100.
 - 5x5 Korf-50: 106.26 vs optimal 100.78 (+5.5).
-- moves/MD: 1.41 (5x5), 1.43 (6x6), 1.46 (7x7), 1.50 (8x8), 1.58 (9x9, 49/50 solved), 1.80 (10x10, 47/50).
-- 5x5+ results predate the sorted beam layer (earlier g++ build); regenerate them with the current
-  `beam_baseline`. 4x4 is already regenerated and matches the g++ solutions exactly.
+- moves/MD: 1.41 (5x5), 1.43 (6x6), 1.46 (7x7), 1.50 (8x8), 1.68 (9x9, 50/50 solved; median 1.54,
+  one 3325-move runaway), 1.69 (10x10, 47/50; median 1.60). 9x9/10x10 means are dominated by runaways.
 - `polish` (exact IDA* windows 12–100, MD+LC bound, 3M nodes/window, 30 s/board) on beam output saves
-  0.5 (5x5 Korf-50, excess over optimal 5.48 -> 4.96), 1.4 (6x6), 5.0 (8x8), 119 (10x10, mostly the
-  runaway solutions) moves. Takeaway: beam solutions are already optimal over short windows; the
+  0.6 (5x5 Korf-50, excess over optimal 5.48 -> 4.92), 1.3 (6x6), 4.8 (8x8), 66 (10x10, mostly the
+  runaway solutions) moves. Polish is wall-clock limited, so its numbers vary slightly between runs
+  and machines; beam numbers are exact. Takeaway: beam solutions are already optimal over short windows; the
   remaining excess is long-range, so the lever is better guidance (the network), plus stronger window
   bounds so windows >100 can be searched exactly.
 

@@ -1,4 +1,4 @@
-# slide — large sliding-puzzle solver workbench
+# sliding-solver — large sliding-puzzle solver workbench
 
 Goal: near-optimal single-tile-move (STM) solutions for 6x6–10x10, measured honestly against
 ground truth where it exists and against lower bounds where it doesn't.
@@ -53,6 +53,11 @@ python3 summarize.py
 
 Or `cmake -B build && cmake --build build`.
 
+To regenerate everything in `results/`: `./run_beam.sh`, then `./run_polish.sh`. Both take the
+binaries from `./bin` unless `BIN` says otherwise, so with a CMake build (e.g. from Git Bash on
+Windows) run `BIN=build/Release ./run_beam.sh` and `BIN=build/Release ./run_polish.sh`. Set
+`PYTHON` if `python3` isn't the right interpreter (e.g. `PYTHON=.venv/Scripts/python`).
+
 `beam_baseline <boards> <out.csv> [W=10000] [K=14] [first=0] [count=all]`: W is beam width, K the
 depth of the backward "endings" table.
 
@@ -65,8 +70,7 @@ depth of the backward "endings" table.
 * Every solution is replayed in C++ and again in Python before it is counted.
 * Beam results are bit-identical across g++ and MSVC: each beam layer is sorted by score, then by
   state hash, so no step depends on standard-library tie-breaking. Checked on the 4x4 set (identical
-  solution strings). The 5x5+ files in `results/` came from the earlier g++ build without this sort
-  and will be regenerated with this version.
+  solution strings).
 * `data/SHA256SUMS` pins the benchmark files.
 
 ## Credits

@@ -101,7 +101,7 @@ static Stats full_stats(const Ctx& X, const uint8_t* cell) {
 }
 
 // cells whose cycle_term may read cell y: y itself and up to 6 predecessors (cell holding tile y+1, ...)
-static inline int preds(const Ctx& X, const uint8_t* cell, const int* posOf, int y, int* out, int m) {
+static inline int preds(const Ctx& X, const int* posOf, int y, int* out, int m) {
     int k = 0;
     out[k++] = y;
     int cur = y;
@@ -120,8 +120,8 @@ static void apply_inc(const Ctx& X, uint8_t* cell, int* posOf, int blank, int to
     auto add = [&](int x) { for (int i = 0; i < na; ++i) if (aff[i] == x) return; aff[na++] = x; };
     // Cycle terms that can change: cells whose goal-chain reads `blank` or `to`, before or after the move.
     int tmp[8];
-    int k = preds(X, cell, posOf, blank, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
-    k = preds(X, cell, posOf, to, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
+    int k = preds(X, posOf,blank, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
+    k = preds(X, posOf,to, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
     bool vertical = (to / n) != (blank / n);
     // A horizontal move keeps row order, so only the two columns change (and vice versa).
     int l_before = vertical ? row_lc(X, cell, blank / n) + row_lc(X, cell, to / n)
@@ -133,8 +133,8 @@ static void apply_inc(const Ctx& X, uint8_t* cell, int* posOf, int blank, int to
     int l_after = vertical ? row_lc(X, cell, blank / n) + row_lc(X, cell, to / n)
                            : col_lc(X, cell, blank % n) + col_lc(X, cell, to % n);
     s.lc += l_after - l_before;
-    k = preds(X, cell, posOf, blank, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
-    k = preds(X, cell, posOf, to, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
+    k = preds(X, posOf,blank, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
+    k = preds(X, posOf,to, tmp, 8); for (int i = 0; i < k; ++i) add(tmp[i]);
     // Exact delta over the union of affected cells: post-move sum minus pre-move sum.
     int post = 0; for (int i = 0; i < na; ++i) post += cycle_term(X, cell, aff[i]);
     cell[to] = t; cell[blank] = 0; posOf[t] = to; posOf[0] = blank;          // undo

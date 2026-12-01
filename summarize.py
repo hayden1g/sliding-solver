@@ -112,7 +112,7 @@ def main():
         out += ("\n\nBeam + polish (exact window re-solving, windows 12–100, 30 s/board):\n\n"
                 "| Set | Verified | Beam moves | Polished moves | Saved | Beam / MD | Polished / MD | Sec/board | Notes |\n"
                 "|---|---:|---:|---:|---:|---:|---:|---:|---|\n" + "\n".join(plines))
-    with open(os.path.join(HERE, "results/summary.md"), "w") as f:
+    with open(os.path.join(HERE, "results/summary.md"), "w", encoding="utf-8") as f:
         f.write(out + "\n")
     print(out)
 

@@ -5,3 +5,5 @@ build/
 __pycache__/
 *.pyc
 CLAUDE.local.md
+results/.beam8_first50.csv
+results/polish_done.flag

@@ -55,7 +55,14 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    prediction 102.8 vs optimal 100.78; MD+LC MAE 22.6). Held-out 6x6/8x8 positions predicted above a
    known solution length: 37% / 39% at the end (lowest 25% / 29% at step 10k). Transfer to 5x5 degrades
    as training goes on, likely pulled toward the inflated upper-bound labels; `v0.pt` is the final step,
-   not the best checkpoint. Next: checkpoint selection on Korf-50 and/or stronger under-weighting of
-   upper-bound labels, then a GPU beam search that uses the net.
+   not the best checkpoint.
+   v0b (`--under-weight 0`: upper-bound labels act purely as caps; `--keep-all`, 16 min): held-out 4x4
+   MAE 0.735, 72% within 1. 6x6/8x8 over_label 0.000, but only because predictions collapse low:
+   held-out start positions predicted 163.5 vs solution length 189.1 (6x6) and 387.7 vs 494.0 (8x8),
+   i.e. ~1.18x MD at 8x8. Korf-50 (report-only) MAE 5.25, bias -5.1 (mean 95.6 vs 100.78), worse than
+   v0's 3.41 / +2.0. So caps alone give no signal for large boards: the target is between v0 (pulled up
+   to inflated labels) and v0b (unconstrained below). Next: checkpoint selection on dev boards (training
+   seeds) by beam solution length; Korf-50 and data/ benchmarks are report-only. Then a small nonzero
+   under-weight and/or lower-bound targets for large boards, and a GPU beam search that uses the net.
 4. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

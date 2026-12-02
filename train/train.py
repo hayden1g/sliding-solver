@@ -13,6 +13,8 @@ Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
   * Korf-Felner 50 5x5 starts (never trained on): mean prediction and MAE vs the true optimal lengths.
+    Korf-50 is the TEST set: report it, never pick checkpoints or settings with it. Pick with --keep-all
+    checkpoints evaluated on dev boards (training seeds), e.g. by beam solution length.
 """
 import argparse
 import csv
@@ -116,6 +118,7 @@ def main():
     ap.add_argument("--device", default="auto")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=os.path.join(ROOT, "train/models/v0.pt"))
+    ap.add_argument("--keep-all", action="store_true", help="also save a checkpoint per eval: <out>_step<N>.pt")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -165,7 +168,10 @@ def main():
             run_loss = 0.0
             log.append(m)
             print(json.dumps(m))
-            torch.save({"cfg": net.cfg, "state": net.state_dict(), "args": vars(args), "metrics": m}, args.out)
+            ck = {"cfg": net.cfg, "state": net.state_dict(), "args": vars(args), "metrics": m}
+            torch.save(ck, args.out)
+            if args.keep_all:
+                torch.save(ck, args.out.replace(".pt", f"_step{step}.pt"))
     with open(args.out.replace(".pt", "_log.json"), "w") as f:
         json.dump(log, f, indent=1)
     print("saved", args.out)

@@ -61,8 +61,23 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    held-out start positions predicted 163.5 vs solution length 189.1 (6x6) and 387.7 vs 494.0 (8x8),
    i.e. ~1.18x MD at 8x8. Korf-50 (report-only) MAE 5.25, bias -5.1 (mean 95.6 vs 100.78), worse than
    v0's 3.41 / +2.0. So caps alone give no signal for large boards: the target is between v0 (pulled up
-   to inflated labels) and v0b (unconstrained below). Next: checkpoint selection on dev boards (training
-   seeds) by beam solution length; Korf-50 and data/ benchmarks are report-only. Then a small nonzero
-   under-weight and/or lower-bound targets for large boards, and a GPU beam search that uses the net.
+   to inflated labels) and v0b (unconstrained below).
+   GPU beam (`train/beam_gpu.py`, net-scored layered beam with a K-move endings table) on DEV boards only
+   (`gen_data boards` seeds 3004/3006/3008000000000: 50 4x4, 30 6x6, 20 8x8), W=1000, K=12, vs
+   `beam_baseline` at the same W/K. All solutions replayed; "unsolved" = no solution within the 50·n²
+   layer cap (never a wrong one).
+   | Model | 4x4 (excess over opt) | 6x6 moves/MD | 8x8 solved, moves/MD |
+   |---|---|---|---|
+   | baseline | +1.04 (29/50 optimal) | 1.498 | 20/20, 1.773 |
+   | v0 | +0.00 (50/50 optimal) | 1.386 (28/30 boards shorter) | 19/20, 1.724 (12 of 19 shorter) |
+   | v0b | +0.00 | 1.606 | 0/20 |
+   | v0b step 4k / 10k / 30k | +0.00 each | 1.638 (29/30 solved) / 1.630 / 1.617 | 2/20 / 0/20 / 4/20 |
+   v0 is the best checkpoint on dev: -7.5% moves at 6x6, -3% at 8x8 on the boards it solves, but one 8x8
+   board unsolved and one 1179-move runaway (3.5x MD). The v0b family underestimates large boards and the
+   beam wanders. Speed: GPU 2.5–3 s/board (4x4, 6x6) and 11 s (8x8), sequential; baseline wall time per
+   set is 0.6 / 1.0 / 1.7 s on 16 threads. Needs `MIOPEN_FIND_MODE=FAST` (set by the script): MIOpen's
+   default searches kernels for every new batch shape (4–11 s each, ~350 s per 4x4 board).
+   Next: fix the 8x8 runaways/unsolved (larger W, net+MD blend, or restarts), a small nonzero under-weight
+   and/or lower-bound targets for large boards; select checkpoints on dev boards only.
 4. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

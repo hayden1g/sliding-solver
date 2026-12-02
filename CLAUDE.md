@@ -48,9 +48,14 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    for long stretches, stronger window bounds (walking distance / learned).
 2. Training data: done (`src/gen_data.cpp`, `train/make_data.sh`, `train/check_data.py`). Never train on
    benchmark boards (`data/`); training boards use separate seeds and `random_board_portable`.
-3. "Excess field" network v0: done (`train/model.py`, `train/train.py`). CPU smoke test (tiny 77k-param
-   net, 600 steps, 2,000 4x4 boards + 20 6x6 + 20 8x8 polished solutions): Korf-50 5x5 starts (never
-   trained on) mean prediction 99.9 vs optimal 100.78, MAE 3.0 (MD+LC: 78.1, MAE 22.6); held-out 4x4
-   MAE 1.8 (MD+LC 3.9). Next: full-size run on the GPU, then a GPU beam search that uses it.
+3. "Excess field" network v0: done (`train/model.py`, `train/train.py`). GPU run (Dec 2 2026; 598k params,
+   60k steps x 1024, 19 min; data = `make_data.sh` defaults: 100k optimal 4x4 boards / 5.36M positions,
+   1000 6x6 + 300 8x8 polished solutions): held-out 4x4 MAE 0.785 (MD+LC 4.15), 70% within 1 move.
+   Korf-50 5x5 starts (never trained on): best MAE 2.48 at step 4k, final 3.41 with bias +2.0 (mean
+   prediction 102.8 vs optimal 100.78; MD+LC MAE 22.6). Held-out 6x6/8x8 positions predicted above a
+   known solution length: 37% / 39% at the end (lowest 25% / 29% at step 10k). Transfer to 5x5 degrades
+   as training goes on, likely pulled toward the inflated upper-bound labels; `v0.pt` is the final step,
+   not the best checkpoint. Next: checkpoint selection on Korf-50 and/or stronger under-weighting of
+   upper-bound labels, then a GPU beam search that uses the net.
 4. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

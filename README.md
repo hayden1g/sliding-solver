@@ -13,10 +13,13 @@ truth, and a strong classical beam-search baseline to beat.
 | `src/core.hpp` | Board, moves, solvability, seeded uniform random boards, Manhattan distance, admissible linear conflict, solution verifier |
 | `src/test_core.cpp` | Exhaustive 3x3 check (181,440 states, God's number 31, MD+LC never exceeds true distance), parity and parsing tests |
 | `src/gen_sets.cpp` | How `data/uniform_NxN.txt` were generated (board i of size n uses seed `n*1000003+i`); output depends on the standard library, so the checked-in files are canonical |
-| `src/opt4.cpp` | Exact 4x4 solver: IDA* + additive 6-6-3 pattern databases, maxed with the transposed board |
+| `src/pdb4.hpp`, `src/opt4.cpp` | Exact 4x4 solver: IDA* + additive 6-6-3 pattern databases, maxed with the transposed board (library + CLI) |
+| `src/gen_data.cpp` | Training data: exact labels from optimal 4x4 solves, upper-bound labels from solution paths, fresh portable random boards |
 | `src/beam_baseline.cpp` | Layered beam search baseline (see header comment for exact scoring) |
 | `src/polish.cpp` | Shortens solutions by exact IDA* re-solving of windows s_i -> s_j (MD+LC to an arbitrary target), node budget per window |
 | `train/gpu_check.py` | PyTorch GPU smoke test and small-CNN throughput benchmark |
+| `train/make_data.sh`, `train/check_data.py` | Build the v0 training set; check every file replays as legal paths with consistent labels |
+| `train/model.py`, `train/train.py`, `train/data.py` | Excess-field network (fully convolutional, size-independent inputs) and its training/evaluation |
 | `summarize.py` | Re-verifies every solution in Python and writes `results/summary.md` |
 | `data/korf50_5x5.txt` | Korf & Felner's 50 random 24-puzzle instances (optimal lengths in `korf50_5x5_optimal.csv`), converted to our goal convention |
 | `results/` | CSVs with every solution string, logs, summary |
@@ -61,6 +64,24 @@ Windows) run `BIN=build/Release ./run_beam.sh` and `BIN=build/Release ./run_poli
 `beam_baseline <boards> <out.csv> [W=10000] [K=14] [first=0] [count=all]`: W is beam width, K the
 depth of the backward "endings" table.
 
+## Learned heuristic (v0)
+
+The network predicts distance-to-solved as Manhattan distance plus a learned per-cell "excess" field.
+Inputs are each tile's goal offset, the blank, and wall distances clipped at 4, so one set of weights
+runs on any board size. Training mixes exact 4x4 labels (positions on optimal solutions) with
+upper-bound labels from polished 6x6/8x8 solutions (overshooting a known solution length is penalised
+fully, undershooting lightly). The Korf-Felner 5x5 boards are never trained on and serve as the
+transfer test.
+
+```bash
+BIN=build/Release ./train/make_data.sh          # ~5M exact 4x4 positions + 6x6/8x8 paths (defaults; see script)
+python train/check_data.py train/data/*.bin
+python train/train.py --exact train/data/exact4.bin --upper train/data/path_6x6.bin train/data/path_8x8.bin \
+    --steps 60000 --out train/models/v0.pt
+```
+
+Training data and models are not committed (`train/data/`, `train/models/` are gitignored).
+
 ## Correctness checks in place
 
 * 3x3 exhaustive BFS reproduces 181,440 states and God's number 31.
@@ -72,6 +93,11 @@ depth of the backward "endings" table.
   state hash, so no step depends on standard-library tie-breaking. Checked on the 4x4 set (identical
   solution strings).
 * `data/SHA256SUMS` pins the benchmark files.
+* `gen_data exact4` reproduces the known mean optimal 4x4 length (52.58 over 2,000 fresh boards) and
+  `train/check_data.py` replays every stored path (legal adjacent moves, labels counting down to a solved
+  board, no label below MD); a corrupted label is caught.
+* New random boards use `random_board_portable` (identical on every compiler); the benchmark sets keep
+  their original generator.
 
 ## Credits
 

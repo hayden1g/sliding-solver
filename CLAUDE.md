@@ -46,9 +46,11 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
 ## Plan
 1. Polishing loop: exact-window version done (`src/polish.cpp`). Still to add: bounded-beam windows
    for long stretches, stronger window bounds (walking distance / learned).
-2. Training data: exact 4x4 distances (`opt4`), Korf-50, polished solutions from 6x6+.
-3. "Excess field" network: fully convolutional; per-cell inputs = tile goal offset (dx, dy), blank,
-   wall distance, cheap analytic features; output = per-cell excess, sum + MD = predicted distance.
-   Train small boards, run on 10x10. Used as beam heuristic and inside LNS.
+2. Training data: done (`src/gen_data.cpp`, `train/make_data.sh`, `train/check_data.py`). Never train on
+   benchmark boards (`data/`); training boards use separate seeds and `random_board_portable`.
+3. "Excess field" network v0: done (`train/model.py`, `train/train.py`). CPU smoke test (tiny 77k-param
+   net, 600 steps, 2,000 4x4 boards + 20 6x6 + 20 8x8 polished solutions): Korf-50 5x5 starts (never
+   trained on) mean prediction 99.9 vs optimal 100.78, MAE 3.0 (MD+LC: 78.1, MAE 22.6); held-out 4x4
+   MAE 1.8 (MD+LC 3.9). Next: full-size run on the GPU, then a GPU beam search that uses it.
 4. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

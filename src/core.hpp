@@ -129,6 +129,26 @@ inline Board random_board(int n, uint64_t seed) {
     return b;
 }
 
+// Portable variant: identical output on every compiler/standard library (uses only mt19937_64, whose
+// output is fixed by the C++ standard, and a plain modulo; the modulo bias is < 2^-50 for n <= 16).
+// Use this for anything generated after the benchmark sets (training data, new test sets).
+inline Board random_board_portable(int n, uint64_t seed) {
+    std::mt19937_64 rng(seed);
+    Board b(n);
+    std::vector<int> v(n * n);
+    for (int i = 0; i < n * n; ++i) v[i] = i;
+    for (int i = n * n - 1; i > 0; --i) std::swap(v[i], v[rng() % (uint64_t)(i + 1)]);
+    b.cell = v; b.reindex();
+    if (!solvable(b)) {
+        int a = -1, c = -1;
+        for (int i = 0; i < n * n && c < 0; ++i)
+            if (b.cell[i] != 0) { if (a < 0) a = i; else c = i; }
+        std::swap(b.cell[a], b.cell[c]);
+        b.reindex();
+    }
+    return b;
+}
+
 inline int manhattan(const Board& b) {
     int n = b.n, s = 0;
     for (int c = 0; c < n * n; ++c) {

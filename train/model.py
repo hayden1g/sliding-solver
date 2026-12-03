@@ -67,8 +67,10 @@ class ExcessNet(nn.Module):
         """Returns (pred_distance (B,), per-cell excess (B, n, n), md (B,))."""
         x, md = features(cells, n)
         h = self.blocks(self.stem(x))
-        ex = F.softplus(self.head(F.relu(h))).squeeze(1)
-        return md + ex.sum((1, 2)), ex, md
+        # fp32 from here on: under autocast the convs run in fp16, but sums of ~100 cells near 500 need
+        # more precision than fp16 has (its step at 512 is 0.5 moves)
+        ex = F.softplus(self.head(F.relu(h)).float()).squeeze(1)
+        return md.float() + ex.sum((1, 2)), ex, md
 
 
 def load(path, device="cpu"):

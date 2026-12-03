@@ -1,15 +1,24 @@
 """Beam search on the GPU, guided by the excess-field network (or a simple built-in score for testing).
 
-Everything per layer is batched tensor work: expand all beam states, update hashes incrementally, drop
-duplicates (within the layer and against recent layers), score children with the network, keep the best
-W. A backward BFS "endings" table (all positions within K moves of solved) lets a search finish early;
-a hit is completed by walking down the table. Every returned solution is replayed before it is written.
+Many boards are solved at once: every board keeps its own beam of width W, but all beams live in one
+tensor batch, so each layer is a few large GPU operations. Per layer: expand every state, update hashes
+incrementally, drop duplicates (within the layer and against recent layers, per board), score children
+with the network, keep the best W per board. A backward BFS "endings" table (all positions within K moves
+of solved) lets a search finish early; a hit is completed by walking down the table.
+
+Robustness: each board stops after cap = cap_mult * MD + cap_add layers (a solution longer than that is
+junk anyway); boards left unsolved are retried at a wider beam (--retry factor). Optional --blend adds
+blend * (sum of squared tile distances) to the network score, which pushes the beam to fix far tiles first.
+
+Speed: network inputs go in fixed-size padded chunks, so MIOpen sees one batch shape per board size and
+never re-tunes; --amp runs the convolutions in fp16 (the final per-board sum stays fp32).
+Every returned solution is replayed before it is written.
 
 Usage:
-  python train/beam_gpu.py <boards.txt> <out.csv> --model train/models/v0b.pt [--W 1000] [--K 12]
-         [--first 0] [--count N] [--heuristic net|md2]
-Output CSV columns match beam_baseline (id,moves,md,md_lc,seconds,valid,solution), so summarize.py /
-polish / gen_data path can consume it. md_lc is left blank here.
+  python train/beam_gpu.py <boards.txt> <out.csv> --model train/models/v0.pt [--W 1000] [--K 12]
+         [--batch auto] [--amp] [--blend 0] [--retry 4] [--first 0] [--count N] [--heuristic net|md2]
+Output CSV columns match beam_baseline (id,moves,md,md_lc,seconds,valid,solution); md_lc is left blank.
+"seconds" is the board's share of its batch's wall time.
 """
 import argparse
 import csv
@@ -17,7 +26,7 @@ import os
 import sys
 import time
 
-# Every layer has a different batch size; MIOpen's default (ROCm) searches kernels per new shape, 4-11 s each.
+# Layer batch sizes vary; MIOpen's default (ROCm) searches kernels for every new shape, 4-11 s each.
 os.environ.setdefault("MIOPEN_FIND_MODE", "FAST")
 import torch  # noqa: E402
 
@@ -29,6 +38,7 @@ from model import load as load_model  # noqa: E402
 LET = "UDLR"
 DR = [1, -1, 0, 0]
 DC = [0, 0, 1, -1]
+KMUL = -7046029254386353131  # 0x9E3779B97F4A7C15 as int64: separates hash keys of different boards
 
 
 def replay(board, n, moves):
@@ -45,16 +55,21 @@ def replay(board, n, moves):
     return b == list(range(1, n * n)) + [0]
 
 
+def manhattan(board, n):
+    return sum(abs((v - 1) // n - c // n) + abs((v - 1) % n - c % n) for c, v in enumerate(board) if v)
+
+
 class Searcher:
-    def __init__(self, n, device, net=None, heuristic="net", K=12, seed=12345, seen_layers=32):
+    def __init__(self, n, device, net=None, heuristic="net", K=12, seed=12345, seen_layers=32,
+                 amp=False, blend=0.0, chunk=16384):
         self.n, self.N, self.dev = n, n * n, device
         self.net, self.heuristic, self.seen_layers = net, heuristic, seen_layers
+        self.amp, self.blend, self.chunk = amp and device == "cuda", blend, chunk
         g = torch.Generator().manual_seed(seed + n)
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
         idx = torch.arange(self.N, device=device)
         self.r, self.c = idx // n, idx % n
-        goal = torch.tensor(list(range(1, self.N)) + [0], dtype=torch.uint8, device=device)
-        self.goal = goal
+        self.goal = torch.tensor(list(range(1, self.N)) + [0], dtype=torch.uint8, device=device)
         self._build_endings(K)
 
     # ---------- basics ----------
@@ -63,7 +78,7 @@ class Searcher:
 
     def expand(self, cells, z, prev, h):
         """All legal children except undoing the previous move. Returns child tensors and (parent, move)."""
-        B, n = cells.shape[0], self.n
+        n = self.n
         zr, zc = z // n, z % n
         par, mv, nz = [], [], []
         for k in range(4):
@@ -82,19 +97,29 @@ class Searcher:
         hh = h[par] + self.Z[z0, t] - self.Z[nz, t] + self.Z[nz, 0] - self.Z[z0, 0]
         return ch, nz, z0, hh, par, mv
 
+    def sumsq(self, cells):
+        t = cells.long()
+        tile = t > 0
+        gr = torch.where(tile, (t - 1) // self.n, self.r)
+        gc = torch.where(tile, (t - 1) % self.n, self.c)
+        d = (gr - self.r).abs() + (gc - self.c).abs()
+        return (d * d).sum(1).float()
+
     def score(self, cells):
-        if self.heuristic == "md2":  # sum of squared tile distances: cheap stand-in for testing
-            t = cells.long()
-            tile = t > 0
-            gr = torch.where(tile, (t - 1) // self.n, self.r)
-            gc = torch.where(tile, (t - 1) % self.n, self.c)
-            d = (gr - self.r).abs() + (gc - self.c).abs()
-            return (d * d).sum(1).float()
+        if self.heuristic == "md2":
+            return self.sumsq(cells)
+        m, C = len(cells), self.chunk
+        pad = (-m) % C
+        if pad:  # fixed chunk shape -> MIOpen tunes once per board size
+            cells = torch.cat([cells, self.goal[None].expand(pad, -1)])
         out = []
-        with torch.no_grad():
-            for i in range(0, len(cells), 32768):
-                out.append(self.net(cells[i:i + 32768], self.n)[0].float())
-        return torch.cat(out)
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
+            for i in range(0, len(cells), C):
+                out.append(self.net(cells[i:i + C], self.n)[0].float())
+        s = torch.cat(out)[:m]
+        if self.blend:
+            s = s + self.blend * self.sumsq(cells[:m])
+        return s
 
     # ---------- endings table (backward BFS from solved) ----------
     def _build_endings(self, K):
@@ -140,65 +165,87 @@ class Searcher:
             cells, z, prev, h, d = ch[j:j + 1], nz[j:j + 1], z0[j:j + 1], hh[j:j + 1], d - 1
         return moves
 
-    # ---------- beam ----------
-    def solve(self, board, W):
-        dev = self.dev
-        cells = torch.tensor(board, dtype=torch.uint8, device=dev)[None]
-        z = (cells[0] == 0).nonzero()[0]
-        prev = torch.tensor([-1], device=dev)
+    # ---------- batched beam ----------
+    def solve_batch(self, boards, W, caps):
+        """boards: list of flat tile lists; caps: max layers per board. Returns a solution string per board ("" = none)."""
+        dev, B = self.dev, len(boards)
+        cells = torch.tensor(boards, dtype=torch.uint8, device=dev)
+        z = (cells == 0).nonzero()[:, 1]
+        prev = torch.full((B,), -1, dtype=torch.long, device=dev)
         h = self.hash(cells)
-        layers = []  # (parent idx, move) per layer, on CPU
-        recent = [h]
-        best_len, best = 1 << 30, None
-        d0 = int(self.lookup(h)[0])
-        if d0 >= 0:
-            best_len, best = d0, (0, None, None, cells[0], z[0], h[0])
+        bid = torch.arange(B, device=dev)
+        kmul = torch.tensor(KMUL, dtype=torch.int64, device=dev)
+        best_len = [1 << 30] * B
+        best = [None] * B
+        d0 = self.lookup(h).tolist()
+        for b in range(B):
+            if d0[b] >= 0:
+                best_len[b], best[b] = d0[b], (0, None, None, cells[b].clone(), z[b].clone(), h[b].clone())
+        caps_t = torch.tensor(caps, device=dev)
+        layers = []          # per layer: (parent index into previous stored layer, move), on CPU
+        recent = [h + bid * kmul]
         g = 0
-        while g + 1 < best_len and g < 50 * self.N:
-            ch, nz, z0, hh, par, mv = self.expand(cells, z, prev, h)
-            # dedup within the layer (keep first of each hash) and against recent layers
-            hs, order = torch.sort(hh, stable=True)
-            keep = torch.ones_like(hs, dtype=torch.bool)
-            keep[1:] = hs[1:] != hs[:-1]
+        while True:
+            lim = torch.minimum(torch.tensor(best_len, device=dev) - 1, caps_t)
+            act = g < lim                                # boards still searching at this depth
+            idx = act[bid].nonzero(as_tuple=True)[0]     # states of active boards (indices into stored layer)
+            if len(idx) == 0:
+                break
+            ch, nz, z0, hh, par, mv = self.expand(cells[idx], z[idx], prev[idx], h[idx])
+            cb = bid[idx][par]
+            key = hh + cb * kmul
+            ks, order = torch.sort(key, stable=True)
+            keep = torch.ones_like(ks, dtype=torch.bool)
+            keep[1:] = ks[1:] != ks[:-1]
             order = order[keep]
-            order = order[~torch.isin(hh[order], torch.cat(recent))]
+            order = order[~torch.isin(key[order], torch.cat(recent))]
             if len(order) == 0:
                 break
-            ch, nz, z0, hh, par, mv = ch[order], nz[order], z0[order], hh[order], par[order], mv[order]
+            ch, nz, z0, hh, par, mv, cb, key = ch[order], nz[order], z0[order], hh[order], par[order], mv[order], cb[order], key[order]
             dist = self.lookup(hh)
             hit = (dist >= 0).nonzero(as_tuple=True)[0]
             if len(hit):
-                tot = g + 1 + dist[hit]
-                j = int(torch.argmin(tot))
-                if int(tot[j]) < best_len:
-                    i = int(hit[j])
-                    best_len = int(tot[j])
-                    best = (g + 1, int(par[i]), int(mv[i]), ch[i].clone(), nz[i].clone(), hh[i].clone())
+                tot = (g + 1 + dist[hit]).tolist()
+                hb = cb[hit].tolist()
+                for j, (t, b) in enumerate(zip(tot, hb)):
+                    if t < best_len[b]:
+                        i = int(hit[j])
+                        best_len[b] = t
+                        best[b] = (g + 1, int(idx[par[i]]), int(mv[i]), ch[i].clone(), nz[i].clone(), hh[i].clone())
             s = self.score(ch)
-            if len(s) > W:
-                sel = torch.topk(s, W, largest=False, sorted=True).indices
-            else:
-                sel = torch.argsort(s, stable=True)
-            layers.append((par[sel].cpu(), mv[sel].cpu()))
-            # remap best hit's parent index into the kept set is not needed: best stores its own parent (in previous layer)
-            cells, z, prev, h = ch[sel], nz[sel], z0[sel], hh[sel]
-            recent.append(h)
+            # best W per board: sort by score, then (stably) by board; rank within board < W
+            o1 = torch.argsort(s, stable=True)
+            o2 = torch.argsort(cb[o1], stable=True)
+            o = o1[o2]
+            bs = cb[o]
+            counts = torch.bincount(bs, minlength=B)
+            starts = torch.cumsum(counts, 0) - counts
+            rank = torch.arange(len(o), device=dev) - starts[bs]
+            sel = o[rank < W]
+            layers.append((idx[par[sel]].to(torch.int32).cpu(), mv[sel].to(torch.int8).cpu()))
+            cells, z, prev, h, bid = ch[sel], nz[sel], z0[sel], hh[sel], cb[sel]
+            recent.append(key[sel])
             if len(recent) > self.seen_layers:
                 recent.pop(0)
             g += 1
-        if best is None:
-            return ""
-        depth, p, m, bc, bz, bh = best
-        tail = self.finish(bc, bz, bh)
-        if depth == 0:
-            return tail
-        prefix = [LET[m]]
-        idx = p
-        for L in range(depth - 2, -1, -1):  # parent p lives in the beam kept after layer depth-2
-            pp, mm = layers[L]
-            prefix.append(LET[int(mm[idx])])
-            idx = int(pp[idx])
-        return "".join(reversed(prefix)) + tail
+        sols = []
+        for b in range(B):
+            if best[b] is None:
+                sols.append("")
+                continue
+            depth, p, m, bc, bz, bh = best[b]
+            tail = self.finish(bc, bz, bh)
+            if depth == 0:
+                sols.append(tail)
+                continue
+            prefix = [LET[m]]
+            i = p
+            for L in range(depth - 2, -1, -1):  # parent p lives in the layer stored after depth-1 expansions
+                pp, mm = layers[L]
+                prefix.append(LET[int(mm[i])])
+                i = int(pp[i])
+            sols.append("".join(reversed(prefix)) + tail)
+        return sols
 
 
 def main():
@@ -209,6 +256,13 @@ def main():
     ap.add_argument("--heuristic", default="net", choices=["net", "md2"])
     ap.add_argument("--W", type=int, default=1000)
     ap.add_argument("--K", type=int, default=12)
+    ap.add_argument("--batch", default="auto", help="boards per GPU pass (auto: keep ~300k children per layer)")
+    ap.add_argument("--amp", action="store_true", help="fp16 convolutions (sums stay fp32)")
+    ap.add_argument("--blend", type=float, default=0.0, help="weight of sum of squared tile distances added to the score")
+    ap.add_argument("--cap-mult", type=float, default=3.0)
+    ap.add_argument("--cap-add", type=int, default=50)
+    ap.add_argument("--retry", type=int, default=4, help="re-solve unsolved boards at W*retry (0 = off)")
+    ap.add_argument("--chunk", type=int, default=16384)
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--count", type=int, default=1 << 30)
     ap.add_argument("--device", default="auto")
@@ -221,28 +275,54 @@ def main():
             sys.exit("--model is required for --heuristic net")
         net = load_model(args.model, dev)
     t0 = time.time()
-    S = Searcher(n, dev, net, args.heuristic, args.K)
-    print(f"{n}x{n} on {dev}: endings table {len(S.end_h):,} positions within {args.K} moves ({time.time() - t0:.1f}s)")
+    S = Searcher(n, dev, net, args.heuristic, args.K, amp=args.amp, blend=args.blend, chunk=args.chunk)
+    print(f"{n}x{n} on {dev}{' (amp)' if S.amp else ''}: endings table {len(S.end_h):,} positions within {args.K} moves ({time.time() - t0:.1f}s)")
     ids = list(range(args.first, min(len(boards), args.first + args.count)))
+    blist = {i: boards[i].tolist() for i in ids}
+    mds = {i: manhattan(blist[i], n) for i in ids}
+    sol, secs, tries = {}, {}, {}
+
+    def run(id_list, W):
+        bsz = max(1, 300000 // (3 * W)) if args.batch == "auto" else int(args.batch)
+        for s in range(0, len(id_list), bsz):
+            chunk = id_list[s:s + bsz]
+            t = time.time()
+            caps = [int(args.cap_mult * mds[i] + args.cap_add) for i in chunk]
+            out = S.solve_batch([blist[i] for i in chunk], W, caps)
+            dt = (time.time() - t) / len(chunk)
+            for i, x in zip(chunk, out):
+                secs[i] = secs.get(i, 0.0) + dt
+                tries[i] = tries.get(i, 0) + 1
+                if x:
+                    sol[i] = x
+            print(f"  boards {chunk[0]}..{chunk[-1]} at W={W}: {sum(1 for i in chunk if i in sol)}/{len(chunk)} solved, "
+                  f"{dt:.2f} s/board", flush=True)
+
+    run(ids, args.W)
+    left = [i for i in ids if i not in sol]
+    if left and args.retry:
+        print(f"retrying {len(left)} unsolved boards at W={args.W * args.retry}")
+        run(left, args.W * args.retry)
+
     rows, bad = [], 0
     for i in ids:
-        b = boards[i].tolist()
-        t = time.time()
-        sol = S.solve(b, args.W)
-        sec = time.time() - t
-        ok = bool(sol) and replay(b, n, sol)
-        bad += not ok
-        md = sum(abs((v - 1) // n - c // n) + abs((v - 1) % n - c % n) for c, v in enumerate(b) if v)
-        rows.append([i, len(sol), md, "", f"{sec:.3f}", int(ok), sol])
-        print(f"#{i} {len(sol)} moves (MD {md}, {len(sol) / md:.3f}x) {sec:.1f}s {'ok' if ok else 'INVALID'}", flush=True)
+        x = sol.get(i, "")
+        ok = bool(x) and replay(blist[i], n, x)
+        bad += bool(x) and not ok
+        rows.append([i, len(x), mds[i], "", f"{secs[i]:.3f}", int(ok), x])
+        if x and not ok:
+            print(f"#{i} INVALID SOLUTION (bug)")
     with open(args.out, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["id", "moves", "md", "md_lc", "seconds", "valid", "solution"])
         w.writerows(rows)
     good = [r for r in rows if r[5]]
+    total = time.time() - t0
+    msg = f"solved {len(good)}/{len(rows)}"
     if good:
-        print(f"solved {len(good)}/{len(rows)}, mean moves {sum(r[1] for r in good) / len(good):.2f}, "
-              f"moves/MD {sum(r[1] for r in good) / sum(r[2] for r in good):.4f}")
+        msg += (f", mean moves {sum(r[1] for r in good) / len(good):.2f}, moves/MD "
+                f"{sum(r[1] for r in good) / sum(r[2] for r in good):.4f}")
+    print(msg + f", wall {total:.1f}s ({total / max(1, len(rows)):.2f} s/board), retried {sum(1 for i in ids if tries[i] > 1)}")
     sys.exit(1 if bad else 0)
 
 

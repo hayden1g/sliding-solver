@@ -77,7 +77,24 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    beam wanders. Speed: GPU 2.5–3 s/board (4x4, 6x6) and 11 s (8x8), sequential; baseline wall time per
    set is 0.6 / 1.0 / 1.7 s on 16 threads. Needs `MIOPEN_FIND_MODE=FAST` (set by the script): MIOpen's
    default searches kernels for every new batch shape (4–11 s each, ~350 s per 4x4 board).
-   Next: fix the 8x8 runaways/unsolved (larger W, net+MD blend, or restarts), a small nonzero under-weight
-   and/or lower-bound targets for large boards; select checkpoints on dev boards only.
+   beam_gpu v2 (Dec 2 2026; boards batched, fixed-shape net chunks, `--amp`, `--blend`, depth cap
+   3·MD+50 with retry at 4W), v0.pt, dev boards only, all solutions replayed:
+   - Same search as v1 when uncapped (`--cap-mult 1000 --retry 0`): 6x6 lengths identical on 30/30.
+   - Speed, W=1000: 6x6 1.59 s/board (fp32) / 1.10 (amp); 8x8 13.3 / 8.1 incl. retries (v1: 2.5 / 11).
+     amp changes results only at noise level (6x6 1.3856 -> 1.3860 moves/MD, 8x8 1.6039 -> 1.5960).
+   - Blend (amp), moves/MD for blend 0 / 0.02 / 0.05 / 0.1 / 0.2: 6x6 1.386 / 1.383 / 1.382 / 1.408 / 1.432;
+     8x8 1.596 / 1.598 / 1.539 / 1.616 / 1.605 (all solved; 1–3 boards needed the retry). Best: 0.05.
+   - Blend 0.05 vs `beam_baseline` W=10000 K=14 (20 8x8, 10 10x10 dev boards):
+     | Run | 8x8 solved, moves/MD | 10x10 solved, moves/MD (baseline on same boards) |
+     |---|---|---|
+     | baseline W=10000 | 20/20, 1.508 (0.8 s/board wall, 16 threads) | 10/10, 1.574 (2.1 s/board wall) |
+     | GPU W=1000 | 20/20, 1.539 (7.1 s/board) | 5/10, 1000.6 vs 1017.8 moves (75 s/board) |
+     | GPU W=4000 | 20/20, 1.475 (17.8 s/board), shorter on 13/20 | 8/10, 993.0 vs 1014.5 moves (241 s/board) |
+     At 8x8, GPU W=4000 beats the W=10000 baseline by 2.2%. At 10x10 (never trained on) its solutions
+     are ~2% shorter where it finds one, but 5/10 (W=1000) and 2/10 (W=4000) boards stay unsolved after the
+   retry (every attempt runs into the 3·MD+50 cap):
+     the net doesn't transfer well enough to steer 10x10 to the endings table.
+   Next: 10x10 coverage (train on 10x10 paths, or fall back to the baseline/blend for unsolved boards), a
+   small nonzero under-weight and/or lower-bound targets for large boards; select checkpoints on dev only.
 4. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

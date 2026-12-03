@@ -61,9 +61,16 @@ def manhattan(board, n):
 
 class Searcher:
     def __init__(self, n, device, net=None, heuristic="net", K=12, seed=12345, seen_layers=32,
-                 amp=False, blend=0.0, chunk=16384):
+                 amp=False, blend=0.0, chunk=16384, agg="mean", lam=1.0):
+        """net: one network or a list (an ensemble). agg combines ensemble predictions per state:
+        mean, max (most pessimistic cost) or ucb (mean + lam * std across members)."""
         self.n, self.N, self.dev = n, n * n, device
-        self.net, self.heuristic, self.seen_layers = net, heuristic, seen_layers
+        self.nets = list(net) if isinstance(net, (list, tuple)) else ([net] if net is not None else [])
+        self.net = self.nets[0] if self.nets else None
+        if agg not in ("mean", "max", "ucb"):
+            raise ValueError(f"unknown agg {agg}")
+        self.agg, self.lam = agg, lam
+        self.heuristic, self.seen_layers = heuristic, seen_layers
         self.amp, self.blend, self.chunk = amp and device == "cuda", blend, chunk
         g = torch.Generator().manual_seed(seed + n)
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
@@ -105,21 +112,40 @@ class Searcher:
         d = (gr - self.r).abs() + (gc - self.c).abs()
         return (d * d).sum(1).float()
 
-    def score(self, cells):
-        if self.heuristic == "md2":
-            return self.sumsq(cells)
+    def estimate(self, cells):
+        """Network cost-to-go (ensemble-aggregated), without the blend term."""
         m, C = len(cells), self.chunk
         pad = (-m) % C
         if pad:  # fixed chunk shape -> MIOpen tunes once per board size
             cells = torch.cat([cells, self.goal[None].expand(pad, -1)])
-        out = []
+        preds = []
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
-            for i in range(0, len(cells), C):
-                out.append(self.net(cells[i:i + C], self.n)[0].float())
-        s = torch.cat(out)[:m]
+            for net in self.nets:
+                out = [net(cells[i:i + C], self.n)[0].float() for i in range(0, len(cells), C)]
+                preds.append(torch.cat(out)[:m])
+        if len(preds) == 1:
+            return preds[0]
+        P = torch.stack(preds)
+        if self.agg == "max":
+            return P.max(0).values
+        if self.agg == "ucb":
+            return P.mean(0) + self.lam * P.std(0)
+        return P.mean(0)
+
+    def score(self, cells):
+        if self.heuristic == "md2":
+            return self.sumsq(cells)
+        s = self.estimate(cells)
         if self.blend:
-            s = s + self.blend * self.sumsq(cells[:m])
+            s = s + self.blend * self.sumsq(cells)
         return s
+
+    def manhattan_t(self, cells):
+        t = cells.long()
+        tile = t > 0
+        gr = torch.where(tile, (t - 1) // self.n, self.r)
+        gc = torch.where(tile, (t - 1) % self.n, self.c)
+        return torch.where(tile, (gr - self.r).abs() + (gc - self.c).abs(), torch.zeros_like(t)).sum(1).float()
 
     # ---------- endings table (backward BFS from solved) ----------
     def _build_endings(self, K):
@@ -180,9 +206,11 @@ class Searcher:
         return moves
 
     # ---------- batched beam ----------
-    def solve_batch(self, boards, W, caps):
+    def solve_batch(self, boards, W, caps, W2=None, switch=0.0):
         """boards: list of flat tile lists; caps: max layers per board. Returns a solution string per board,
-        or None where no solution was found ("" is the valid solution of an already-solved board)."""
+        or None where no solution was found ("" is the valid solution of an already-solved board).
+        Width schedule: with W2 set, a board's beam is W wide until layer round(switch * est) and W2 after it,
+        where est is the network's estimate of the board's solution length (1.3 * MD for md2)."""
         dev, B = self.dev, len(boards)
         cells = torch.tensor(boards, dtype=torch.uint8, device=dev)
         z = (cells == 0).nonzero()[:, 1]
@@ -197,6 +225,13 @@ class Searcher:
             if d0[b] >= 0:
                 best_len[b], best[b] = d0[b], (0, None, None, cells[b].clone(), z[b].clone(), h[b].clone())
         caps_t = torch.tensor(caps, device=dev)
+        if W2 is None or W2 == W:
+            wb = torch.full((B,), W, dtype=torch.long, device=dev)
+            sw = None
+        else:
+            est = self.estimate(cells) if self.heuristic == "net" else 1.3 * self.manhattan_t(cells)
+            sw = torch.round(switch * est).long()                # first layer that uses W2
+            wb = torch.full((B,), W, dtype=torch.long, device=dev)
         layers = []          # per layer: (parent index into previous stored layer, move), on CPU
         recent = [(bid, h)]  # (board ids, hashes) of the last seen_layers stored layers
         g = 0
@@ -240,7 +275,9 @@ class Searcher:
             counts = torch.bincount(bs, minlength=B)
             starts = torch.cumsum(counts, 0) - counts
             rank = torch.arange(len(o), device=dev) - starts[bs]
-            sel = o[rank < W]
+            if sw is not None:
+                wb = torch.where(sw <= g, W2, W)
+            sel = o[rank < wb[bs]]
             layers.append((idx[par[sel]].to(torch.int32).cpu(), mv[sel].to(torch.int8).cpu()))
             cells, z, prev, h, bid = ch[sel], nz[sel], z0[sel], hh[sel], cb[sel]
             recent.append((bid, h))
@@ -271,9 +308,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("boards")
     ap.add_argument("out")
-    ap.add_argument("--model", default=None)
+    ap.add_argument("--model", default=None, help="checkpoint, or comma-separated checkpoints for an ensemble")
+    ap.add_argument("--agg", default="mean", choices=["mean", "max", "ucb"],
+                    help="ensemble aggregation: mean, max (pessimistic), ucb (mean + lam * std)")
+    ap.add_argument("--lam", type=float, default=1.0)
     ap.add_argument("--heuristic", default="net", choices=["net", "md2"])
     ap.add_argument("--W", type=int, default=1000)
+    ap.add_argument("--W2", type=int, default=None, help="width after the switch point (default: W throughout)")
+    ap.add_argument("--switch", type=float, default=0.4,
+                    help="switch to W2 at this fraction of the network's estimated solution length")
     ap.add_argument("--K", type=int, default=12)
     ap.add_argument("--batch", default="auto", help="boards per GPU pass (auto: keep ~300k children per layer)")
     ap.add_argument("--amp", action="store_true", help="fp16 convolutions (sums stay fp32)")
@@ -292,36 +335,39 @@ def main():
     if args.heuristic == "net":
         if not args.model:
             sys.exit("--model is required for --heuristic net")
-        net = load_model(args.model, dev)
+        net = [load_model(m, dev) for m in args.model.split(",")]
     t0 = time.time()
-    S = Searcher(n, dev, net, args.heuristic, args.K, amp=args.amp, blend=args.blend, chunk=args.chunk)
-    print(f"{n}x{n} on {dev}{' (amp)' if S.amp else ''}: endings table {len(S.end_h):,} positions within {args.K} moves ({time.time() - t0:.1f}s)")
+    S = Searcher(n, dev, net, args.heuristic, args.K, amp=args.amp, blend=args.blend, chunk=args.chunk,
+                 agg=args.agg, lam=args.lam)
+    sched = f", W2={args.W2} after {args.switch:g} of est. length" if args.W2 else ""
+    ens = f", ensemble of {len(S.nets)} ({args.agg}{f' lam={args.lam:g}' if args.agg == 'ucb' else ''})" if len(S.nets) > 1 else ""
+    print(f"{n}x{n} on {dev}{' (amp)' if S.amp else ''}{sched}{ens}: endings table {len(S.end_h):,} positions within {args.K} moves ({time.time() - t0:.1f}s)")
     ids = list(range(args.first, min(len(boards), args.first + args.count)))
     blist = {i: boards[i].tolist() for i in ids}
     mds = {i: manhattan(blist[i], n) for i in ids}
     sol, secs, tries = {}, {}, {}
 
-    def run(id_list, W):
-        bsz = max(1, 300000 // (3 * W)) if args.batch == "auto" else int(args.batch)
+    def run(id_list, W, W2):
+        bsz = max(1, 300000 // (3 * max(W, W2 or 0))) if args.batch == "auto" else int(args.batch)
         for s in range(0, len(id_list), bsz):
             chunk = id_list[s:s + bsz]
             t = time.time()
             caps = [int(args.cap_mult * mds[i] + args.cap_add) for i in chunk]
-            out = S.solve_batch([blist[i] for i in chunk], W, caps)
+            out = S.solve_batch([blist[i] for i in chunk], W, caps, W2=W2, switch=args.switch)
             dt = (time.time() - t) / len(chunk)
             for i, x in zip(chunk, out):
                 secs[i] = secs.get(i, 0.0) + dt
                 tries[i] = tries.get(i, 0) + 1
                 if x is not None:
                     sol[i] = x
-            print(f"  boards {chunk[0]}..{chunk[-1]} at W={W}: {sum(1 for i in chunk if i in sol)}/{len(chunk)} solved, "
+            print(f"  boards {chunk[0]}..{chunk[-1]} at W={W}{f'->{W2}' if W2 else ''}: {sum(1 for i in chunk if i in sol)}/{len(chunk)} solved, "
                   f"{dt:.2f} s/board", flush=True)
 
-    run(ids, args.W)
+    run(ids, args.W, args.W2)
     left = [i for i in ids if i not in sol]
     if left and args.retry:
         print(f"retrying {len(left)} unsolved boards at W={args.W * args.retry}")
-        run(left, args.W * args.retry)
+        run(left, args.W * args.retry, max(args.W2, args.W * args.retry) if args.W2 else None)
 
     rows, bad = [], 0
     for i in ids:

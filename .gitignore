@@ -9,3 +9,4 @@ results/.beam8_first50.csv
 results/polish_done.flag
 train/data/
 train/models/
+train/ext/

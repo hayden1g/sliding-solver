@@ -96,5 +96,50 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
      the net doesn't transfer well enough to steer 10x10 to the endings table.
    Next: 10x10 coverage (train on 10x10 paths, or fall back to the baseline/blend for unsolved boards), a
    small nonzero under-weight and/or lower-bound targets for large boards; select checkpoints on dev only.
-4. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
+4. v1 (done, see results below): DeepCubeA reference data from dph's public sheet (`train/fetch_dca.py`): ~1,000
+   uniformly random boards per size 5x5-8x8, all replay-verified; moves/MD 1.342 / 1.302 / 1.310 / 1.293.
+   This is the strongest known baseline (the "DeepCubeA CSV" numbers in older notes came from it).
+   Split: sheet row % 4 == 0 -> held-out test (report-only, never trained on), rest -> training labels.
+   Polishing 6 DeepCubeA 8x8 solutions saved 0 moves: they are already optimal over windows <= 100, so
+   the gap to our solver (8x8 dev: 1.475 at W=4000) is global strategy. v1 = v0 setup trained on
+   exact 4x4 + DeepCubeA train paths (under-weight 0.5) + fresh 10x10 baseline/polish paths (0.2),
+   via `train/make_data_v1.sh` and `train.py --upper file@w`. Evaluate on dev boards, then head-to-head
+   on the DeepCubeA test split at equal boards.
+   v1 run (Dec 2-3 2026). Data (`make_data_v1.sh`, 19.8 min: fetch + paths ~0.5 min, 10x10 beam 10.5,
+   polish 9.2): DeepCubeA train 750 / 784 / 808 / 695 boards (5x5-8x8; 77k / 138k / 231k / 296k
+   positions; 0 invalid rows); 10x10: beam W=10000 solved 285/300 (moves/MD 1.609), polish -> 1.564,
+   291k positions. check_data OK on all five files. Training: 100k steps x 1024, exact-share 0.3,
+   38.8 min. End of training: held-out 4x4 MAE 0.815 (69% within 1); held-out start positions predicted
+   98.4 / 172.6 / 284.2 / 422.5 / 994.6 vs label 101.6 / 174.4 / 288.8 / 425.1 / 1026.7 (5x5-8x8, 10x10),
+   over_label 0.30 / 0.40 / 0.34 / 0.30 / 0.32. Korf-50 report-only: MAE 3.39, bias -3.0.
+   Dev boards, W=1000, `--amp`, vs v0 blend 0.05 on the same boards (moves/MD over boards both solved):
+   | v1 checkpoint, blend | 6x6 moves/MD (v0 1.382) | 8x8 solved, moves/MD, retried | 8x8 vs v0 |
+   |---|---|---|---|
+   | step 40k, 0 | 1.379 | 19/20, 1.624, 7 | +5.6% |
+   | step 40k, 0.05 | 1.390 | 18/20, 1.558, 13 | +1.4% |
+   | step 70k, 0 | 1.379 | 17/20, 1.566, 10 | +1.4% |
+   | step 70k, 0.05 | 1.419 | 16/20, 1.589, 12 | +3.2% |
+   | step 100k, 0 | 1.379 | 18/20, 1.648, 10 | +7.2% |
+   | step 100k, 0.05 | 1.399 | 19/20, 1.577, 8 | +2.6% |
+   (6x6 blend 0 sums to 5652 moves for all three checkpoints; per-board lengths differ, checked.)
+   Every v1 setting is worse than v0 at 8x8 (more unsolved, more retries, longer). Chosen: step 100k
+   (`v1.pt`) blend 0.05, the most 8x8 boards solved and shorter than the other 19/20 setting.
+   At W=4000: 8x8 20/20, 1.498 (v0 1.475, baseline W=10000 1.508; 34 s/board, 6 retried); 10x10 10/10
+   solved (v0 8/10) but 1.773 vs baseline 1.574 (+12.6%, longer on 9/10; 106 s/board). So the 10x10
+   paths fixed coverage, not quality.
+   Head-to-head (report-only), v1 blend 0.05 W=4000, first 50 boards of the DeepCubeA test split:
+   | Size | ours solved, mean, moves/MD | DeepCubeA mean, moves/MD | ours shorter / equal / longer | s/board |
+   |---|---|---|---|---|
+   | 5x5 | 50/50, 102.12, 1.362 | 100.96, 1.346 | 0 / 31 / 19 | 1.3 |
+   | 6x6 | 50/50, 186.44, 1.361 | 177.84, 1.298 | 0 / 2 / 48 | 2.9 |
+   | 7x7 | 50/50, 311.24, 1.420 | 285.28, 1.302 | 0 / 0 / 50 | 7.5 |
+   | 8x8 | 49/50, 499.22, 1.503 | 429.51, 1.293 | 0 / 0 / 49 | 35 |
+   (8x8 means over the 49 boards both solved.) Korf-50 at W=4000: 50/50, mean 102.26 vs optimal 100.78,
+   excess +1.48 (baseline +5.48, baseline + polish +4.92), optimal on 23/50.
+   Takeaway: DeepCubeA labels made the net much better at 5x5 (unseen Korf-50 excess 5.5 -> 1.5) but not
+   at 8x8, where we are +16% behind DeepCubeA and v1 is slightly worse than v0. The gap grows with size
+   (+1% / +5% / +9% / +16%), so the 8x8+ value estimate or the beam's use of it is the bottleneck.
+   Not yet tried: v0 on the test split, a larger net / longer training on the DeepCubeA sizes only, or
+   training without the 10x10 paths (which may hurt 8x8).
+5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

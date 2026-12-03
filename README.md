@@ -19,6 +19,10 @@ truth, and a strong classical beam-search baseline to beat.
 | `src/polish.cpp` | Shortens solutions by exact IDA* re-solving of windows s_i -> s_j (MD+LC to an arbitrary target), node budget per window |
 | `train/gpu_check.py` | PyTorch GPU smoke test and small-CNN throughput benchmark |
 | `train/make_data.sh`, `train/check_data.py` | Build the v0 training set; check every file replays as legal paths with consistent labels |
+| `train/fetch_dca.py` | Downloads, replays and splits dph's public DeepCubeA solves (5x5–8x8) into train / held-out test |
+| `train/best_of.py` | Keeps the shortest valid solution per board across solution files |
+| `train/compare.py` | Board-by-board comparison of two solution files (or against known optimal lengths); replays both |
+| `train/make_data_v1.sh` | v1 data: DeepCubeA train paths + fresh 10x10 baseline/polish paths |
 | `train/model.py`, `train/train.py`, `train/data.py` | Excess-field network (fully convolutional, size-independent inputs) and its training/evaluation |
 | `summarize.py` | Re-verifies every solution in Python and writes `results/summary.md` |
 | `data/korf50_5x5.txt` | Korf & Felner's 50 random 24-puzzle instances (optimal lengths in `korf50_5x5_optimal.csv`), converted to our goal convention |
@@ -99,9 +103,19 @@ Training data and models are not committed (`train/data/`, `train/models/` are g
 * New random boards use `random_board_portable` (identical on every compiler); the benchmark sets keep
   their original generator.
 
+## External reference data
+
+`train/fetch_dca.py` downloads a public Google Sheet linked from dph's YouTube playlist "Sliding puzzle
+AI solves": about 1,000 uniformly random boards per size from 5x5 to 8x8, each solved by DeepCubeA
+(Agostinelli et al.) trained for 8x8 by Daanbe. Measured moves/MD: 1.342 (5x5), 1.302 (6x6),
+1.310 (7x7), 1.293 (8x8). Every solution is replayed. A quarter of each size is held out as a
+head-to-head test set and never used for training. The data is not redistributed in this repo.
+
 ## Credits
 
 * Beam baseline: scoring and search structure adapted from daanbe's sliding-puzzle solver (JS port: https://github.com/dphdmn/daanbotjs).
+* DeepCubeA solve data: shared by dph (YouTube playlist "Sliding puzzle AI solves"); solver by
+  Agostinelli et al. (github.com/forestagostinelli/DeepCubeA), 8x8 model trained by Daanbe.
 * Korf/Felner 50 instances: R. E. Korf and A. Felner, "Disjoint pattern database heuristics",
   Artificial Intelligence 134 (2002); list taken from `fuzxxl/24puzzle` (`doc/korf.txt`).
 

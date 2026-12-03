@@ -8,7 +8,8 @@ Example (full run on the GPU machine):
 Labels:
   * exact (from gen_data exact4): Huber loss on (pred - true distance).
   * upper bound (from gen_data path): the true distance is <= label, so overshooting is penalised fully
-    and undershooting only lightly (--under-weight).
+    and undershooting only lightly (--under-weight, or per file with path@w: near-optimal labels such as
+    DeepCubeA's deserve a higher weight than our beam's).
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -42,7 +43,8 @@ def pick_device(name):
 
 
 class Source:
-    def __init__(self, path, kind, device, val_cap=20000):
+    def __init__(self, path, kind, device, val_cap=20000, under=None):
+        self.under = under
         d = read_spd1(path)
         tr, va = split_by_board(d)
         self.path, self.kind, self.n = path, kind, d["n"]
@@ -56,7 +58,8 @@ class Source:
         first = np.r_[True, va["board"][1:] != va["board"][:-1]] if len(va["board"]) else np.zeros(0, bool)
         self.val_start = first
         self.val_mdlc = None
-        print(f"{kind:5s} {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.label):,}, val {len(va['label']):,}")
+        uw = "" if under is None else f", under-weight {under}"
+        print(f"{kind:5s} {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.label):,}, val {len(va['label']):,}{uw}")
 
     def batch(self, bs, gen):
         i = torch.randint(0, len(self.label), (bs,), device=self.cells.device, generator=gen)
@@ -76,7 +79,7 @@ def evaluate(net, sources, korf, device):
     net.eval()
     m = {}
     for s in sources:
-        tag = f"{s.kind}_{s.n}x{s.n}"
+        tag = f"{s.kind}_{s.n}x{s.n}_{os.path.splitext(os.path.basename(s.path))[0]}"
         v = s.val
         if len(v["label"]) == 0:
             continue
@@ -106,7 +109,8 @@ def evaluate(net, sources, korf, device):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exact", nargs="*", default=[])
-    ap.add_argument("--upper", nargs="*", default=[])
+    ap.add_argument("--upper", nargs="*", default=[],
+                    help="upper-bound label files; append @w to set that file's under-weight (e.g. path_dca_8x8.bin@0.5)")
     ap.add_argument("--exact-share", type=float, default=0.5, help="fraction of batches from exact sources when both kinds exist")
     ap.add_argument("--under-weight", type=float, default=0.2)
     ap.add_argument("--steps", type=int, default=20000)
@@ -124,7 +128,13 @@ def main():
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
     print("device:", device, torch.cuda.get_device_name(0) if device == "cuda" else "")
-    sources = [Source(p, "exact", device) for p in args.exact] + [Source(p, "upper", device) for p in args.upper]
+    def split_w(p):
+        if "@" in os.path.basename(p):
+            head, w = p.rsplit("@", 1)
+            return head, float(w)
+        return p, args.under_weight
+    sources = [Source(p, "exact", device) for p in args.exact] + \
+              [Source(q, "upper", device, under=w) for q, w in map(split_w, args.upper)]
     if not sources:
         sys.exit("no data: pass --exact and/or --upper")
     ex = [s for s in sources if s.kind == "exact"]
@@ -155,7 +165,7 @@ def main():
         diff = pred - y
         l = F.huber_loss(diff, torch.zeros_like(diff), reduction="none", delta=2.0)
         if s.kind == "upper":
-            l = torch.where(diff > 0, l, args.under_weight * l)
+            l = torch.where(diff > 0, l, s.under * l)
         loss = l.mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()

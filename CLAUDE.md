@@ -179,5 +179,32 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    `--retry 0` leaves 7 / 6 / 2 cut states unsolved (40 / 60 / 80%). Restarting a beam at the cut also
    changes the dedup history, so even the control does not reproduce the original remainders exactly.
    Run times for 8x8 W=16000: 30 / 20 / 8 s per cut state.
+   v1 width-schedule and ensemble tests (Dec 3 2026, dev boards only, `beam_gpu.py` at 23c0bc9, all with
+   `--amp --blend 0.05`, default retry 4x; files `train/data/dev4_*`). All solutions replayed again
+   independently of beam_gpu. Reruns of v1 W=1000 (6x6, 8x8) and W=4000 (8x8) give the same length as
+   the dev3 runs on every board (solution strings differ: dev3 predates the tie-break fix).
+   Width schedule, v1.pt, 20 dev 8x8 boards (`--W 1000 --W2 16000 --switch f`: W=1000 until layer
+   round(f * net estimate), then 16000):
+   | Run | solved | moves/MD (all 20) | retried | s/board |
+   |---|---|---|---|---|
+   | W=4000 | 20/20 | 1.4982 | 6 | 33.8 |
+   | W=16000 | 20/20 | 1.4560 | 0 | 52.0 |
+   | 1000 -> 16000 at 0.4 | 20/20 | 1.4933 | 0 | 38.0 |
+   | 1000 -> 16000 at 0.2 | 20/20 | 1.5000 | 0 | 46.5 |
+   Two more v1 seeds (v1 command with `--seed 1` / `--seed 2`; data files and under-weights as v1:
+   DeepCubeA 5x5-8x8 @0.5, 10x10 @0.2, exact-share 0.3, 100k steps; 35 min each). End of training,
+   v1 / v1s1 / v1s2: held-out 4x4 MAE 0.815 / 0.834 / 0.825 (69% within 1 for each); 8x8 held-out
+   start prediction 422.5 / 422.8 / 422.2 (label 425.1); Korf-50 (report-only) MAE 3.39 / 3.48 / 3.21.
+   Ensembles of v1, v1s1, v1s2 at W=1000 (each state is scored by all three nets; ucb = mean + 1·std):
+   | Run | 6x6 solved, moves/MD (all 30), retried, s/board | 8x8 solved, moves/MD (19 all solved), retried, s/board |
+   |---|---|---|
+   | v1 | 30/30, 1.3992, 0, 1.1 | 19/20, 1.5773, 8, 13.9 |
+   | v1s1 | 30/30, 1.3997, 0, 1.1 | 20/20, 1.5910, 6, 10.7 |
+   | v1s2 | 30/30, 1.3953, 0, 1.1 | 20/20, 1.5186, 1, 6.7 |
+   | mean | 30/30, 1.3865, 0, 2.5 | 20/20, 1.4998, 3, 21.2 |
+   | max | 30/30, 1.3782, 0, 2.5 | 20/20, 1.5298, 1, 18.0 |
+   | ucb, lam 1 | 30/30, 1.3777, 0, 2.5 | 20/20, 1.5461, 1, 19.6 |
+   8x8 moves/MD over all 20 boards for the configs that solved all of them: v1s1 1.5848, v1s2 1.5805,
+   mean 1.5043, max 1.5316, ucb 1.5504. Seed spread among single nets: 0.3% at 6x6, 4.8% at 8x8.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

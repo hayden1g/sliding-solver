@@ -147,5 +147,34 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    (+1% / +5% / +9% / +16%), so the 8x8+ value estimate or the beam's use of it is the bottleneck.
    Not yet tried: v0 on the test split, a larger net / longer training on the DeepCubeA sizes only, or
    training without the 10x10 paths (which may hurt 8x8).
+   v1 endgame diagnostic (Dec 3 2026, dev boards only, `train/endgame_check.py`; beam_gpu after the
+   review fixes). Profile of f(t) = t + net(s_t) along v1 blend 0.05 W=1000 dev solutions, as the rise
+   above f(0) in % of path length at t = 0, 10, ..., 100%:
+   8x8 (19 paths; net start 425.9, actual 520.8): 0.0 -0.5 -0.5 0.0 0.8 1.9 3.2 4.8 7.5 12.0 17.1
+   6x6 (30 paths; net start 175.3, actual 191.1): 0.0 0.3 -0.3 -0.6 -0.3 0.4 1.2 2.5 4.4 7.0 8.1
+   Each solution was cut at 40/60/80%, and the cut state re-solved with v1 blend 0.05 `--amp --retry 0` at
+   W=1000 (control) and W=16000. orig rem = remainder of our original solution, net = v1's prediction at
+   the cut, re-solved = new remainder; all over the cuts that run solved (so orig rem differs per row).
+   ```
+    cut                          run  solved  orig rem     net re-solved   saved  shorter/eq/longer
+     40          eg8_cut40_W1000.csv  12/19      315.0   221.8     314.8    0.1%      3/4/5
+     40         eg8_cut40_W16000.csv  19/19      312.5   222.0     272.6   12.8%     15/0/4
+     60          eg8_cut60_W1000.csv  13/19      199.4   141.6     210.3   -5.5%      1/4/8
+     60         eg8_cut60_W16000.csv  18/19      209.1   130.3     171.2   18.1%     16/2/0
+     80          eg8_cut80_W1000.csv  17/19      102.1    54.8     100.5    1.5%      7/5/5
+     80         eg8_cut80_W16000.csv  19/19      104.1    50.9      79.7   23.5%     16/2/1
+
+    cut                          run  solved  orig rem     net re-solved   saved  shorter/eq/longer
+     40          eg6_cut40_W1000.csv  30/30      114.6    98.3     112.5    1.9%     11/18/1
+     40         eg6_cut40_W16000.csv  30/30      114.6    98.3     109.4    4.6%     24/6/0
+     60          eg6_cut60_W1000.csv  30/30       76.5    63.0      75.0    2.0%     10/20/0
+     60         eg6_cut60_W16000.csv  30/30       76.5    63.0      73.4    4.1%     15/15/0
+     80          eg6_cut80_W1000.csv  30/30       38.2    30.9      37.0    3.1%      4/26/0
+     80         eg6_cut80_W16000.csv  30/30       38.2    30.9      36.9    3.3%      5/25/0
+   ```
+   Caveats: 8 of the 19 original 8x8 solutions came from the W=4000 retry, so the W=1000 control with
+   `--retry 0` leaves 7 / 6 / 2 cut states unsolved (40 / 60 / 80%). Restarting a beam at the cut also
+   changes the dedup history, so even the control does not reproduce the original remainders exactly.
+   Run times for 8x8 W=16000: 30 / 20 / 8 s per cut state.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

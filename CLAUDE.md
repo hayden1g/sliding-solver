@@ -7,6 +7,9 @@ for the learned heuristic.
 Machine-specific setup (GPU, driver, install commands, local paths) lives in `CLAUDE.local.md`,
 which is gitignored and loaded after this file when present.
 
+Codex is used for independent code reviews and narrow side jobs (one `codex/<topic>` branch and PR
+each), following `AGENTS.md`.
+
 ## Rules that matter
 - **Never report a move count that hasn't been replayed.** Every solution goes through
   `sp::verify` (C++) and `summarize.py` (Python) before it counts. Report solved/attempted too.

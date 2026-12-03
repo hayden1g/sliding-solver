@@ -145,6 +145,20 @@ class Searcher:
         self.end_h, o = torch.sort(H)
         self.end_d = D[o]
 
+    @staticmethod
+    def _seen_before(b, h, recent, kmul):
+        """True where the exact (board, hash) pair occurs in the recent layers. Candidates are found by a
+        combined 64-bit key, then confirmed on both board id and hash, so a key collision between two
+        different pairs can never suppress a state (at worst a rare revisit is not caught)."""
+        rb = torch.cat([x[0] for x in recent])
+        rh = torch.cat([x[1] for x in recent])
+        rk = rh + rb * kmul
+        rk, o = torch.sort(rk)
+        rb, rh = rb[o], rh[o]
+        k = h + b * kmul
+        i = torch.searchsorted(rk, k).clamp(max=len(rk) - 1)
+        return (rk[i] == k) & (rb[i] == b) & (rh[i] == h)
+
     def lookup(self, h):
         """Distance-to-solved for hashes in the endings table, -1 if absent."""
         i = torch.searchsorted(self.end_h, h).clamp(max=len(self.end_h) - 1)
@@ -167,7 +181,8 @@ class Searcher:
 
     # ---------- batched beam ----------
     def solve_batch(self, boards, W, caps):
-        """boards: list of flat tile lists; caps: max layers per board. Returns a solution string per board ("" = none)."""
+        """boards: list of flat tile lists; caps: max layers per board. Returns a solution string per board,
+        or None where no solution was found ("" is the valid solution of an already-solved board)."""
         dev, B = self.dev, len(boards)
         cells = torch.tensor(boards, dtype=torch.uint8, device=dev)
         z = (cells == 0).nonzero()[:, 1]
@@ -183,7 +198,7 @@ class Searcher:
                 best_len[b], best[b] = d0[b], (0, None, None, cells[b].clone(), z[b].clone(), h[b].clone())
         caps_t = torch.tensor(caps, device=dev)
         layers = []          # per layer: (parent index into previous stored layer, move), on CPU
-        recent = [h + bid * kmul]
+        recent = [(bid, h)]  # (board ids, hashes) of the last seen_layers stored layers
         g = 0
         while True:
             lim = torch.minimum(torch.tensor(best_len, device=dev) - 1, caps_t)
@@ -193,15 +208,18 @@ class Searcher:
                 break
             ch, nz, z0, hh, par, mv = self.expand(cells[idx], z[idx], prev[idx], h[idx])
             cb = bid[idx][par]
-            key = hh + cb * kmul
-            ks, order = torch.sort(key, stable=True)
-            keep = torch.ones_like(ks, dtype=torch.bool)
-            keep[1:] = ks[1:] != ks[:-1]
+            # dedup on the exact (board, hash) pair, grouped by board then hash; stable sorts keep the
+            # first-generated duplicate, and nothing depends on a board's position in the batch
+            o = torch.argsort(hh, stable=True)
+            order = o[torch.argsort(cb[o], stable=True)]
+            hb, bb = hh[order], cb[order]
+            keep = torch.ones_like(hb, dtype=torch.bool)
+            keep[1:] = (hb[1:] != hb[:-1]) | (bb[1:] != bb[:-1])
             order = order[keep]
-            order = order[~torch.isin(key[order], torch.cat(recent))]
+            order = order[~self._seen_before(cb[order], hh[order], recent, kmul)]
             if len(order) == 0:
                 break
-            ch, nz, z0, hh, par, mv, cb, key = ch[order], nz[order], z0[order], hh[order], par[order], mv[order], cb[order], key[order]
+            ch, nz, z0, hh, par, mv, cb = ch[order], nz[order], z0[order], hh[order], par[order], mv[order], cb[order]
             dist = self.lookup(hh)
             hit = (dist >= 0).nonzero(as_tuple=True)[0]
             if len(hit):
@@ -213,10 +231,11 @@ class Searcher:
                         best_len[b] = t
                         best[b] = (g + 1, int(idx[par[i]]), int(mv[i]), ch[i].clone(), nz[i].clone(), hh[i].clone())
             s = self.score(ch)
-            # best W per board: sort by score, then (stably) by board; rank within board < W
-            o1 = torch.argsort(s, stable=True)
-            o2 = torch.argsort(cb[o1], stable=True)
-            o = o1[o2]
+            # best W per board: order by (board, score, hash) -- ties broken by the state's own hash, so a
+            # board gets the same beam whatever else is in the batch; rank within board < W
+            o0 = torch.argsort(hh, stable=True)
+            o1 = o0[torch.argsort(s[o0], stable=True)]
+            o = o1[torch.argsort(cb[o1], stable=True)]
             bs = cb[o]
             counts = torch.bincount(bs, minlength=B)
             starts = torch.cumsum(counts, 0) - counts
@@ -224,14 +243,14 @@ class Searcher:
             sel = o[rank < W]
             layers.append((idx[par[sel]].to(torch.int32).cpu(), mv[sel].to(torch.int8).cpu()))
             cells, z, prev, h, bid = ch[sel], nz[sel], z0[sel], hh[sel], cb[sel]
-            recent.append(key[sel])
+            recent.append((bid, h))
             if len(recent) > self.seen_layers:
                 recent.pop(0)
             g += 1
         sols = []
         for b in range(B):
             if best[b] is None:
-                sols.append("")
+                sols.append(None)
                 continue
             depth, p, m, bc, bz, bh = best[b]
             tail = self.finish(bc, bz, bh)
@@ -293,7 +312,7 @@ def main():
             for i, x in zip(chunk, out):
                 secs[i] = secs.get(i, 0.0) + dt
                 tries[i] = tries.get(i, 0) + 1
-                if x:
+                if x is not None:
                     sol[i] = x
             print(f"  boards {chunk[0]}..{chunk[-1]} at W={W}: {sum(1 for i in chunk if i in sol)}/{len(chunk)} solved, "
                   f"{dt:.2f} s/board", flush=True)
@@ -306,11 +325,11 @@ def main():
 
     rows, bad = [], 0
     for i in ids:
-        x = sol.get(i, "")
-        ok = bool(x) and replay(blist[i], n, x)
-        bad += bool(x) and not ok
-        rows.append([i, len(x), mds[i], "", f"{secs[i]:.3f}", int(ok), x])
-        if x and not ok:
+        x = sol.get(i)
+        ok = x is not None and replay(blist[i], n, x)
+        bad += x is not None and not ok
+        rows.append([i, len(x or ""), mds[i], "", f"{secs[i]:.3f}", int(ok), x or ""])
+        if x is not None and not ok:
             print(f"#{i} INVALID SOLUTION (bug)")
     with open(args.out, "w", newline="") as f:
         w = csv.writer(f)
@@ -321,7 +340,7 @@ def main():
     msg = f"solved {len(good)}/{len(rows)}"
     if good:
         msg += (f", mean moves {sum(r[1] for r in good) / len(good):.2f}, moves/MD "
-                f"{sum(r[1] for r in good) / sum(r[2] for r in good):.4f}")
+                f"{sum(r[1] for r in good) / max(1, sum(r[2] for r in good)):.4f}")
     print(msg + f", wall {total:.1f}s ({total / max(1, len(rows)):.2f} s/board), retried {sum(1 for i in ids if tries[i] > 1)}")
     sys.exit(1 if bad else 0)
 

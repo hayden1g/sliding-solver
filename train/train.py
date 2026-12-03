@@ -50,13 +50,14 @@ class Source:
         self.path, self.kind, self.n = path, kind, d["n"]
         self.cells = torch.from_numpy(tr["cells"]).to(device)
         self.label = torch.from_numpy(tr["label"]).float().to(device)
+        # starts of validation solutions (label = full solution length), found BEFORE any subsampling so a
+        # subsample can never mistake an interior or solved position for a start
+        first = np.r_[True, va["board"][1:] != va["board"][:-1]] if len(va["board"]) else np.zeros(0, bool)
+        self.val_start_cells, self.val_start_label = va["cells"][first], va["label"][first]
         if len(va["label"]) > val_cap:  # deterministic subsample of validation positions
             sel = np.linspace(0, len(va["label"]) - 1, val_cap).astype(np.int64)
             va = {k: (v[sel] if isinstance(v, np.ndarray) else v) for k, v in va.items()}
         self.val = va
-        # starts of validation solutions (label = full solution length) for upper-bound sources
-        first = np.r_[True, va["board"][1:] != va["board"][:-1]] if len(va["board"]) else np.zeros(0, bool)
-        self.val_start = first
         self.val_mdlc = None
         uw = "" if under is None else f", under-weight {under}"
         print(f"{kind:5s} {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.label):,}, val {len(va['label']):,}{uw}")
@@ -94,8 +95,8 @@ def evaluate(net, sources, korf, device):
                       "within1": float((np.abs(p - y) <= 1).mean()), "over": float((p > y + 0.5).mean()),
                       "mae_mdlc": float(np.abs(s.val_mdlc - y[:k]).mean()), "mae_net_same": float(np.abs(p[:k] - y[:k]).mean())}
         else:
-            st = s.val_start
-            m[tag] = {"start_mean_pred": float(p[st].mean()), "start_mean_label": float(y[st].mean()),
+            ps = predict(net, s.val_start_cells, s.n, device)
+            m[tag] = {"start_mean_pred": float(ps.mean()), "start_mean_label": float(s.val_start_label.mean()),
                       "over_label": float((p > y + 0.5).mean()), "mean_gap": float((y - p).mean())}
     if korf is not None:
         cells, opt, mdlc = korf

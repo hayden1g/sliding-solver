@@ -105,6 +105,12 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    exact 4x4 + DeepCubeA train paths (under-weight 0.5) + fresh 10x10 baseline/polish paths (0.2),
    via `train/make_data_v1.sh` and `train.py --upper file@w`. Evaluate on dev boards, then head-to-head
    on the DeepCubeA test split at equal boards.
+   All v1 search numbers below come from `beam_gpu.py` at f1991fe, before the Codex-review fixes
+   (batch-independent tie-break by state hash, exact (board, hash) dedup). Re-check after the fixes:
+   v1.pt blend 0.05 W=1000 on dev 6x6 gives 1.3992 again, identical lengths on 30/30 boards. The fixed
+   `fetch_dca.py` (split by raw sheet row, repeated boards dropped) reproduces train/ext byte for byte.
+   The fix that finds validation starts before subsampling does not affect v1's training log: every v1
+   upper-bound validation set was under the 20,000 cap, so none was subsampled.
    v1 run (Dec 2-3 2026). Data (`make_data_v1.sh`, 19.8 min: fetch + paths ~0.5 min, 10x10 beam 10.5,
    polish 9.2): DeepCubeA train 750 / 784 / 808 / 695 boards (5x5-8x8; 77k / 138k / 231k / 296k
    positions; 0 invalid rows); 10x10: beam W=10000 solved 285/300 (moves/MD 1.609), polish -> 1.564,

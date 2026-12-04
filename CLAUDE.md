@@ -276,5 +276,28 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    | 7x7 | 50/50, 298.00, 1.360 | 285.28, 1.302 | 2 / 0 / 48 (+4.5%) | 5.4 |
    | 8x8 | 50/50, 461.80, 1.389 | 430.00, 1.294 | 0 / 0 / 50 (+7.4%) | 9.8 |
    (v1 single net at W=4000 on the same boards: +5% / +9% / +16%; its 8x8 row covers 49 boards.)
+   v3 quality vs compute (Dec 4 2026, dev boards only, no code changes; files `train/data/dev7_*`, run by
+   `train/data/dev7_run.sh`). v3 ensemble `--agg mean --amp --blend 0.05`, default retry; W=1000 rows are
+   the dev6 runs. Polish = `polish` with the `make_data_v1.sh` arguments (30 s/board, 3M nodes, windows
+   12-100), run on CPU while the GPU was idle; its s/board is polish time per board (16 boards in parallel).
+   All solutions replayed (`compare.py` replay); polish reported 0 invalid. Change vs W=1000 = ratio of
+   summed moves; shorter / equal / longer = board by board against the W=1000 run of the same set.
+   | Set | Run | solved | mean moves | moves/MD | vs W=1000 | s/board | retried | vs W=1000 shorter / equal / longer |
+   |---|---|---|---|---|---|---|---|---|
+   | dev_6x6 (30) | W=1000 | 30/30 | 185.20 | 1.3558 | — | 2.5 | 0 | |
+   | dev_6x6 (30) | W=4000 | 30/30 | 182.00 | 1.3324 | -1.73% | 7.9 | 0 | 22 / 7 / 1 |
+   | dev_6x6 (30) | W=16000 | 30/30 | 180.53 | 1.3216 | -2.52% | 30.4 | 0 | 26 / 3 / 1 |
+   | dev_8x8 (20) | W=1000 | 20/20 | 463.60 | 1.4083 | — | 11.7 | 0 | |
+   | dev_8x8 (20) | W=1000 + polish | 20/20 | 462.20 | 1.4040 | -0.30% | 11.7 + 16.0 | | 9 / 11 / 0 |
+   | dev_8x8 (20) | W=4000 | 20/20 | 449.90 | 1.3666 | -2.96% | 36.5 | 0 | 18 / 0 / 2 |
+   | dev_8x8 (20) | W=4000 + polish | 20/20 | 449.50 | 1.3654 | -3.04% | 36.5 + 10.4 | | 18 / 0 / 2 |
+   | dev_8x8 (20) | W=16000 | 20/20 | 446.90 | 1.3575 | -3.60% | 144.6 | 0 | 19 / 0 / 1 |
+   | dev2_8x8 (40) | W=1000 | 40/40 | 456.35 | 1.3907 | — | 10.1 | 0 | |
+   | dev2_8x8 (40) | W=4000 | 40/40 | 445.35 | 1.3572 | -2.41% | 36.2 | 0 | 35 / 3 / 2 |
+   Polish saved 1.4 moves/board on the W=1000 solutions (shorter on 9/20) and 0.4 on the W=4000 ones
+   (shorter on 4/20); W=4000 + polish is still shorter than W=1000 on the same 18/20 boards. Each 4x width costs
+   ~3-4x time; at 8x8 the second 4x (W=4000 -> 16000) adds only 0.6 points more (-2.96% -> -3.60%).
+   W=16000 at dev_8x8 (1.3575) vs the DeepCubeA level on its test split (~1.29) is a different board set,
+   so it is not a head-to-head.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

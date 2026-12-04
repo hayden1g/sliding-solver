@@ -206,5 +206,38 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    | ucb, lam 1 | 30/30, 1.3777, 0, 2.5 | 20/20, 1.5461, 1, 19.6 |
    8x8 moves/MD over all 20 boards for the configs that solved all of them: v1s1 1.5848, v1s2 1.5805,
    mean 1.5043, max 1.5316, ucb 1.5504. Seed spread among single nets: 0.3% at 6x6, 4.8% at 8x8.
+   v2 on-policy round 1 (Dec 3 2026, 8x8; `train/onpolicy.py`). Fresh TRAINING boards: `gen_data boards 8
+   200 2108000000000` -> `op_boards_8x8.txt`. New DEV boards: `gen_data boards 8 40 3108000000000` ->
+   `dev2_8x8.txt` (no board repeats across these, `dev_8x8` and `train_boards_8x8`). Pipeline: v1 ensemble
+   mean `--amp --blend 0.05 --W 1000` solved 200/200 (moves/MD 1.5518, 9 retried, 12.5 s/board); cut at
+   40/60/80% (`endgame_check.py cut`); cut states re-solved with v1.pt `--W 4000 --retry 0`: 161 / 159 /
+   170 of 200 solved (31.5 / 19.6 / 8.2 min). `onpolicy.py build`: "200 boards: original 511.2 moves
+   (1.5518 x MD), best 482.9 (1.4660 x MD), improved on 155"; 478 paths (200 best, 155 abandoned, 123
+   resolve) -> `path_op_8x8.bin`, 150,782 positions, check_data OK. (Its train/val split is by path row,
+   so paths from one start board can share their cut state across the split: affects only the op_8x8
+   val metric.)
+   v2 / v2s1 / v2s2 = the v1 command (`--exact exact4.bin --upper path_dca_{5..8}@0.5 path_10x10@0.2
+   --exact-share 0.3 --steps 100000 --keep-all`) plus `path_op_8x8.bin@0.3`, seeds 0/1/2, ~36 min each.
+   End of training: held-out 4x4 MAE 0.845 / 0.852 / 0.852 (68% within 1); Korf-50 (report-only) MAE
+   3.18 / 3.27 / 3.60; DeepCubeA 8x8 held-out start prediction 430.9 / 430.5 / 434.8 vs label 425.1
+   (v1 seeds 422.2-422.8), over_label 0.50-0.57 (v1 0.30-0.34); op_8x8 val starts 265.0 / 264.8 / 265.6
+   vs label 286.5.
+   Dev evaluation, ensembles of the three seeds, `--agg mean --amp --blend 0.05 --W 1000`, default retry;
+   all solutions replayed by `compare.py` (v1 dev_6x6 / dev_8x8 = the existing `dev4_ensmean_*` runs;
+   files `train/data/dev5_*`). The v1 dev2_8x8 run was stopped once by the harness (low system memory)
+   and rerun from scratch; the numbers are from the complete rerun.
+   | Set | v1 ens: solved, moves/MD, retried, s/board | v2 ens: solved, moves/MD, retried, s/board | v2 shorter / equal / longer |
+   |---|---|---|---|
+   | dev_6x6 (30) | 30/30, 1.3865, 0, 2.5 | 30/30, 1.3616, 0, 2.6 | 16 / 5 / 9 (-1.8%) |
+   | dev_8x8 (20) | 20/20, 1.5043, 3, 21.2 | 20/20, 1.4074, 0, 11.8 | 14 / 2 / 4 (-6.4%) |
+   | dev2_8x8 (40, new) | 40/40, 1.5203, 3, 15.5 | 40/40, 1.3907, 0, 10.1 | 37 / 0 / 3 (-8.5%) |
+   | 8x8 combined (60) | 60/60, 1.5150, 6, 17.4 | 60/60, 1.3962, 0, 10.6 | 51 / 2 / 7 (-7.8%) |
+   Mean moves, 60 8x8 boards: v1 497.67, v2 458.67. dev_8x8 for reference: v1 W=16000 1.4560, baseline
+   W=10000 1.508. dev2_8x8 was never used for any selection, and v2's gain there (-8.5%) is in line with
+   dev_8x8 (-6.4%).
+   Profiles (`endgame_check.py profile`, single net on the ensemble's dev_8x8 solutions; rise of
+   f(t) = t + net(s_t) above f(0) in % of path length at t = 0, 10, ..., 100%):
+   v1.pt on v1 ens paths (net start 424.7, actual 495.2): 0.0 -0.3 -0.1 0.2 0.7 1.8 2.9 4.5 6.2 9.0 13.5
+   v2.pt on v2 ens paths (net start 433.8, actual 463.3): 0.0 -0.7 -1.3 -0.7 -0.5 0.4 1.2 2.3 3.6 4.8 6.3
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

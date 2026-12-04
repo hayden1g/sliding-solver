@@ -239,5 +239,42 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    f(t) = t + net(s_t) above f(0) in % of path length at t = 0, 10, ..., 100%):
    v1.pt on v1 ens paths (net start 424.7, actual 495.2): 0.0 -0.3 -0.1 0.2 0.7 1.8 2.9 4.5 6.2 9.0 13.5
    v2.pt on v2 ens paths (net start 433.8, actual 463.3): 0.0 -0.7 -1.3 -0.7 -0.5 0.4 1.2 2.3 3.6 4.8 6.3
+   v2 round 2 / v3 (Dec 3-4 2026; no code changes; files `train/data/op2_*`, `path_op2_*`, `dev6_*`, `h2h_*`).
+   Fresh TRAINING boards: `gen_data boards N 200 220N000000000` for N = 6, 7, 8 -> `op2_boards_NxN.txt` (no
+   board repeats within them or with any dev, train, op or DeepCubeA board file). Per size: v2 ensemble mean
+   `--amp --blend 0.05 --W 1000` solve, cut at 40/60/80%, cut states re-solved with v2.pt `--W 8000 --retry 0`,
+   `onpolicy.py build`, `gen_data path`, check_data OK on all three. 3.8 h for the data (all three sizes).
+   | Size | v2 ens solve: moves/MD, retried, s/board | W=8000 re-solves solved (40/60/80), s/state | build summary | paths (best/abandoned/resolve), positions |
+   |---|---|---|---|---|
+   | 6x6 | 1.3614, 0, 2.0 | 200 / 200 / 200, 3.1 / 2.0 / 0.9 | original 184.5 (1.3614 x MD), best 182.8 (1.3492), improved on 103 | 343 (200/103/40), 51,248 |
+   | 7x7 | 1.3817, 0, 5.2 | 200 / 200 / 200, 8.2 / 5.3 / 2.5 | original 301.6 (1.3817), best 297.6 (1.3634), improved on 162 | 497 (200/162/135), 102,099 |
+   | 8x8 | 1.3912, 0, 9.2 | 200 / 200 / 200, 14.7 / 9.7 / 4.6 | original 458.7 (1.3912), best 451.7 (1.3702), improved on 166 | 550 (200/166/184), 158,047 |
+   (Round 1 at 8x8, from the weaker v1 ensemble with W=4000 re-solves, gained 5.5% per board; round 2 gains 1.5%.)
+   v3 / v3s1 / v3s2 = the v2 command plus `path_op2_{6x6,7x7,8x8}.bin@0.3`, seeds 0/1/2, 35-36 min each.
+   End of training: held-out 4x4 MAE 0.861 / 0.855 / 0.862 (68% within 1); Korf-50 (report-only) MAE
+   3.34 / 3.28 / 3.57, bias -3.0 / -2.8 / -3.0; DeepCubeA 8x8 held-out start prediction 435.9 / 437.4 / 437.7
+   vs label 425.1 (v2 430.5-434.8), over_label 0.71 for each (v2 0.50-0.57); DeepCubeA 6x6 / 7x7 over_label
+   0.49-0.53 / 0.56-0.59 (v2 seed 0: 0.37 / 0.37); op_8x8 val starts 267.9 / 267.6 / 269.2 vs label 286.5;
+   op2 val starts (6x6 / 7x7 / 8x8) 141.8 / 204.7 / 318.4 (seed 0) vs label 147.3 / 209.8 / 324.9.
+   Dev evaluation, v3 ensemble of the three seeds, same settings as v2 (`--agg mean --amp --blend 0.05 --W 1000`,
+   default retry), all solutions replayed by `compare.py`:
+   | Set | v2 ens: solved, moves/MD, retried, s/board | v3 ens: solved, moves/MD, retried, s/board | v3 shorter / equal / longer |
+   |---|---|---|---|
+   | dev_6x6 (30) | 30/30, 1.3616, 0, 2.6 | 30/30, 1.3558, 0, 2.5 | 19 / 3 / 8 (-0.43%) |
+   | dev_8x8 (20) | 20/20, 1.4074, 0, 11.8 | 20/20, 1.4083, 0, 11.7 | 9 / 4 / 7 (+0.06%) |
+   | dev2_8x8 (40) | 40/40, 1.3907, 0, 10.1 | 40/40, 1.3907, 0, 10.1 | 18 / 3 / 19 (+0.00%) |
+   | 8x8 combined (60) | 60/60, 1.3962, 0, 10.6 | 60/60, 1.3965, 0, 10.6 | 27 / 7 / 26 (+0.02%) |
+   (dev2_8x8: both sum to 18,254 moves with different per-board lengths, checked.) Mean moves, 60 8x8 boards:
+   v2 458.67, v3 458.77. So round 2 gives no gain at 8x8 and a small one at 6x6.
+   Profile, v3.pt on the v3 ensemble's dev_8x8 solutions (net start 440.7, actual 463.6):
+   0.0 -1.5 -1.6 -1.2 -0.3 0.4 1.4 2.2 3.2 4.1 4.9 (v2: ... 4.8 6.3 at 90/100%).
+   Head-to-head (report-only), v3 ensemble at the same settings (W=1000), first 50 boards of the DeepCubeA test
+   split, all replayed by `compare.py`:
+   | Size | ours solved, mean, moves/MD | DeepCubeA mean, moves/MD | ours shorter / equal / longer | s/board |
+   |---|---|---|---|---|
+   | 6x6 | 50/50, 185.88, 1.356 | 177.84, 1.298 | 0 / 4 / 46 (+4.5%) | 2.3 |
+   | 7x7 | 50/50, 298.00, 1.360 | 285.28, 1.302 | 2 / 0 / 48 (+4.5%) | 5.4 |
+   | 8x8 | 50/50, 461.80, 1.389 | 430.00, 1.294 | 0 / 0 / 50 (+7.4%) | 9.8 |
+   (v1 single net at W=4000 on the same boards: +5% / +9% / +16%; its 8x8 row covers 49 boards.)
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

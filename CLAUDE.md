@@ -330,7 +330,7 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    For reference, the v3 ensemble of the three seeds at the same settings (dev6 runs) on the same 60 boards gives
    1.3965 (mean 458.77) at 10.6 s/board, about v3w's cost per board.
    Takeaway: 4x the parameters gives a small gain (vs v3: 4x4 MAE -6%, Korf-50 MAE -10%; 8x8 search -1.0% to -3.0% vs
-   single seeds, i.e. inside the 2% spread between seeds). The held-out large-board label metrics are unchanged,
-   so capacity is not the bottleneck at 8x8. At equal search time, the 3-seed ensemble is 3.3% shorter than v3w.
+   single seeds, the same size as the 2.0% spread between seeds). The held-out large-board label metrics are unchanged,
+   which suggests net capacity is not the main bottleneck at 8x8. At equal search time, the 3-seed ensemble is 3.3% shorter than v3w.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

@@ -375,5 +375,28 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    estimates down: 10x10 starts 993.7 -> 877.9 (label 1026.7, over_label 0.00), op_8x8 267.9 -> 245.5, and Korf-50
    gets worse (3.34 -> 3.93). Search is unchanged: 8x8 +0.03% vs v3 (inside the 2% seed spread), 6x6 -0.43%, and the
    late climb of f is no flatter than v3's (10.5% vs 9.0% at 100%). One seed only.
+   Rank check (Dec 5 2026; diagnostic; `train/rank_check.py` at 3feaa5f, `beam_gpu.py` `record_cutoffs`, off by default;
+   logs `train/data/rank_*.log`). Boards: DeepCubeA TRAIN-split boards held out from training (id % 20 == 0, the
+   `split_by_board` validation boards: 40 / 41 / 35 at 6x6 / 7x7 / 8x8); never the test split. Our beam runs once on each
+   board (no retry, 3·MD+50 cap) and records each layer's cutoff (worst kept score per board); DeepCubeA's position at the
+   same depth t is scored with the same scorer, and "kept" means its score <= the cutoff. Depths in the last K=12 moves
+   are skipped, and so are depths after our beam has stopped for that board. Length ratio = mean over solved boards of our
+   length / DeepCubeA length. All runs `--agg mean --amp --blend 0.05`; ens = v3, v3s1, v3s2.
+   | Run | solved | ours / DCA length | kept, % of depths | never ranked out | first ranked out (% of DCA length): median, quartiles | kept by part of the path, 0-10% ... 90-100% |
+   |---|---|---|---|---|---|---|
+   | 6x6 ens W=1000 | 40/40 | 1.0521 | 65.2 | 0/40 | 12%, 9% / 15% | 95 46 28 25 41 61 84 98 100 100 |
+   | 7x7 ens W=1000 | 41/41 | 1.0440 | 44.3 | 0/41 | 6%, 5% / 8% | 68 17 14 9 21 34 45 69 91 100 |
+   | 8x8 ens W=1000 | 35/35 | 1.0705 | 75.7 | 0/35 | 4%, 3% / 5% | 45 21 43 72 88 95 100 100 100 100 |
+   | 8x8 ens W=4000 | 35/35 | 1.0447 | 68.3 | 0/35 | 4%, 4% / 5% | 51 17 26 45 69 90 96 99 100 100 |
+   | 8x8 v3 W=1000 | 34/35 | 1.1210 | 73.7 | 0/35 | 3%, 3% / 3% | 37 12 41 72 87 95 100 100 100 100 |
+   On every board, at every size and width, the scorer ranks DeepCubeA's position out of our beam early: in the first
+   3-12% of its path (median). The kept fraction is lowest between 10% and 40% of the path (lowest bin 9-25% across the
+   runs). W=4000 keeps less than W=1000 (68.3% vs 75.7%) though its solutions are shorter: a wider beam has a tighter
+   cutoff, and its layers are closer to DeepCubeA's path in length. Late in the path DeepCubeA's
+   positions are kept again, because by then they are closer to the goal than our layer at the same depth, so the late
+   "kept" fractions say little. Caveat: one position ranked out does not mean its region is lost (other move orders
+   reach nearby or identical positions), so this measures misranking of DeepCubeA's exact path, not of reachable quality.
+   Reporting solved/attempted (CLAUDE.md rule) was added to rank_check before these runs: as written, an unsolved
+   board counted with our length = DeepCubeA's.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

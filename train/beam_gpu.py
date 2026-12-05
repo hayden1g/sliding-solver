@@ -71,6 +71,7 @@ class Searcher:
             raise ValueError(f"unknown agg {agg}")
         self.agg, self.lam = agg, lam
         self.heuristic, self.seen_layers = heuristic, seen_layers
+        self.record_cutoffs = False  # if True, solve_batch keeps per-layer score cutoffs in self.cutoffs
         self.amp, self.blend, self.chunk = amp and device == "cuda", blend, chunk
         g = torch.Generator().manual_seed(seed + n)
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
@@ -233,6 +234,7 @@ class Searcher:
             sw = torch.round(switch * est).long()                # first layer that uses W2
             wb = torch.full((B,), W, dtype=torch.long, device=dev)
         layers = []          # per layer: (parent index into previous stored layer, move), on CPU
+        self.cutoffs = []    # per layer (depth g+1): worst kept score per board, inf where the board kept none
         recent = [(bid, h)]  # (board ids, hashes) of the last seen_layers stored layers
         g = 0
         while True:
@@ -277,7 +279,12 @@ class Searcher:
             rank = torch.arange(len(o), device=dev) - starts[bs]
             if sw is not None:
                 wb = torch.where(sw <= g, W2, W)
-            sel = o[rank < wb[bs]]
+            keep = rank < wb[bs]
+            sel = o[keep]
+            if self.record_cutoffs:
+                cut = torch.full((B,), float("inf"), device=dev)
+                cut.scatter_reduce_(0, bs[keep], s[o][keep].float(), reduce="amax", include_self=False)
+                self.cutoffs.append(cut.cpu())
             layers.append((idx[par[sel]].to(torch.int32).cpu(), mv[sel].to(torch.int8).cpu()))
             cells, z, prev, h, bid = ch[sel], nz[sel], z0[sel], hh[sel], cb[sel]
             recent.append((bid, h))

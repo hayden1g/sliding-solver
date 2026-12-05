@@ -391,8 +391,8 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    | 8x8 v3 W=1000 | 34/35 | 1.1210 | 73.7 | 0/35 | 3%, 3% / 3% | 37 12 41 72 87 95 100 100 100 100 |
    On every board, at every size and width, the scorer ranks DeepCubeA's position out of our beam early: in the first
    3-12% of its path (median). The kept fraction is lowest between 10% and 40% of the path (lowest bin 9-25% across the
-   runs). W=4000 keeps less than W=1000 (68.3% vs 75.7%) though its solutions are shorter: a wider beam has a tighter
-   cutoff, and its layers are closer to DeepCubeA's path in length. Late in the path DeepCubeA's
+   runs). W=4000 keeps less than W=1000 (68.3% vs 75.7%) though its solutions are shorter. On the same layer a wider
+   beam has a looser cutoff, so its layers must hold better-scoring positions overall (not checked). Late in the path DeepCubeA's
    positions are kept again, because by then they are closer to the goal than our layer at the same depth, so the late
    "kept" fractions say little. Caveat: one position ranked out does not mean its region is lost (other move orders
    reach nearby or identical positions), so this measures misranking of DeepCubeA's exact path, not of reachable quality.

@@ -10,6 +10,13 @@ Labels:
   * upper bound (from gen_data path): the true distance is <= label, so overshooting is penalised fully
     and undershooting only lightly (--under-weight, or per file with path@w: near-optimal labels such as
     DeepCubeA's deserve a higher weight than our beam's).
+Consistency (--cons-weight > 0, after --cons-start steps): the true distance satisfies
+    h(s) = 1 + min over neighbours s' of h(s')   (h(goal) = 0),
+so positions on upper-bound paths, and with probability --cons-offpath one of their neighbours instead (the
+siblings a beam actually compares), get the target 1 + min_child h_ema(child), clipped to the position's upper
+bound (label, or label + 1 for a neighbour) and to at least its Manhattan distance. h_ema is an exponential moving
+average of the network (--ema decay), so targets move slowly. This gives every visited position a value tied
+to its neighbours, rather than only loose path labels.
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -67,6 +74,51 @@ class Source:
         return self.cells[i], self.label[i]
 
 
+DR = (1, -1, 0, 0)  # blank displacement per move (any fixed order; all four are tried)
+DC = (0, 0, 1, -1)
+
+
+def children(cells, n):
+    """All four blank moves of each position. Returns (B, 4, N) uint8 children and a (B, 4) validity mask."""
+    B, N = cells.shape
+    z = (cells == 0).int().argmax(1)
+    zr, zc = z // n, z % n
+    ch = cells.unsqueeze(1).repeat(1, 4, 1)
+    ok = torch.zeros(B, 4, dtype=torch.bool, device=cells.device)
+    rows = torch.arange(B, device=cells.device)
+    for k in range(4):
+        rr, cc = zr + DR[k], zc + DC[k]
+        v = (rr >= 0) & (rr < n) & (cc >= 0) & (cc < n)
+        to = (rr.clamp(0, n - 1) * n + cc.clamp(0, n - 1)).long()
+        t = cells[rows, to]
+        c = ch[:, k]
+        c[rows[v], z[v].long()] = t[v]
+        c[rows[v], to[v]] = 0
+        ok[:, k] = v
+    return ch, ok
+
+
+def manhattan_t(cells, n):
+    t = cells.long()
+    tile = t > 0
+    idx = torch.arange(n * n, device=cells.device)
+    r, c = idx // n, idx % n
+    gr, gc = (t - 1) // n, (t - 1) % n
+    return torch.where(tile, (gr - r).abs() + (gc - c).abs(), torch.zeros_like(t)).sum(1).float()
+
+
+@torch.no_grad()
+def bellman_target(target_net, cells, n):
+    """1 + min over legal neighbours of target_net (0 for the solved position)."""
+    ch, ok = children(cells, n)
+    B = len(cells)
+    h = target_net(ch.view(B * 4, -1), n)[0].float().view(B, 4)
+    goal = manhattan_t(ch.view(B * 4, -1), n).view(B, 4) == 0
+    h = torch.where(goal, torch.zeros_like(h), h)
+    h = torch.where(ok, h, torch.full_like(h, float("inf")))
+    return 1 + h.min(1).values
+
+
 @torch.no_grad()
 def predict(net, cells_np, n, device, bs=8192):
     out = []
@@ -98,6 +150,13 @@ def evaluate(net, sources, korf, device):
             ps = predict(net, s.val_start_cells, s.n, device)
             m[tag] = {"start_mean_pred": float(ps.mean()), "start_mean_label": float(s.val_start_label.mean()),
                       "over_label": float((p > y + 0.5).mean()), "mean_gap": float((y - p).mean())}
+            # Bellman residual h(s) - (1 + min_child h(child)) on up to 2000 validation positions: 0 for a
+            # consistent heuristic; > 0 means h is higher than its best neighbour allows
+            k = min(len(y), 2000)
+            c = torch.from_numpy(v["cells"][:k]).to(device)
+            with torch.no_grad():
+                res = (net(c, s.n)[0].float() - bellman_target(net, c, s.n)).cpu().numpy()
+            m[tag].update({"bellman_mean": float(res.mean()), "bellman_mae": float(np.abs(res).mean())})
     if korf is not None:
         cells, opt, mdlc = korf
         p = predict(net, cells, 5, device)
@@ -124,6 +183,12 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=os.path.join(ROOT, "train/models/v0.pt"))
     ap.add_argument("--keep-all", action="store_true", help="also save a checkpoint per eval: <out>_step<N>.pt")
+    ap.add_argument("--eval-only", default=None, help="load this checkpoint, print the validation metrics for the given data, exit")
+    ap.add_argument("--cons-weight", type=float, default=0.0, help="weight of the Bellman consistency loss (0 = off)")
+    ap.add_argument("--cons-start", type=int, default=10000, help="step at which the consistency loss starts")
+    ap.add_argument("--cons-frac", type=float, default=0.5, help="fraction of each upper-bound batch also used for consistency")
+    ap.add_argument("--cons-offpath", type=float, default=0.5, help="probability of using a random neighbour instead of the path position")
+    ap.add_argument("--ema", type=float, default=0.999, help="decay of the target network's moving average")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -150,15 +215,25 @@ def main():
         opt = np.array([int(r["optimal"]) for r in csv.DictReader(open(os.path.join(ROOT, "data/korf50_5x5_optimal.csv")))], dtype=np.float64)
         korf = (kc, opt, (manhattan_np(kc, 5) + linear_conflict_np(kc, 5)).astype(np.float64))
 
+    if args.eval_only:
+        from model import load
+        print(json.dumps(evaluate(load(args.eval_only, device), sources, korf, device)))
+        return
     net = ExcessNet(args.ch, args.blocks).to(device)
     print(f"params: {sum(p.numel() for p in net.parameters()):,}")
+    ema = None
+    if args.cons_weight > 0:
+        import copy
+        ema = copy.deepcopy(net).eval()
+        for q in ema.parameters():
+            q.requires_grad_(False)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(s, args.steps) / args.steps)))
     gen = torch.Generator(device=device).manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     log = []
-    t0 = time.time(); run_loss = 0.0
+    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0
     for step in range(1, args.steps + 1):
         s = sources[rng.choice(len(sources), p=probs)]
         cells, y = s.batch(args.bs, gen)
@@ -168,15 +243,39 @@ def main():
         if s.kind == "upper":
             l = torch.where(diff > 0, l, s.under * l)
         loss = l.mean()
+        lc = None
+        if ema is not None and s.kind == "upper" and step > args.cons_start:
+            k = max(1, int(args.bs * args.cons_frac))
+            cs, ub = cells[:k], y[:k]
+            off = torch.rand(k, device=device, generator=gen) < args.cons_offpath
+            if off.any():  # swap in a random legal neighbour: the siblings a beam compares
+                ch, ok = children(cs, s.n)
+                pick = torch.multinomial(ok.float(), 1, generator=gen).squeeze(1)
+                nb = ch[torch.arange(k, device=device), pick]
+                cs = torch.where(off[:, None], nb, cs)
+                ub = torch.where(off, ub + 1, ub)
+            t = torch.minimum(bellman_target(ema, cs, s.n), ub)
+            t = torch.maximum(t, manhattan_t(cs, s.n))
+            pc = pred[:k] if not off.any() else torch.where(off, net(cs, s.n)[0], pred[:k])
+            lc = F.huber_loss(pc, t, delta=2.0)
+            loss = loss + args.cons_weight * lc
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
         opt.step(); sched.step()
+        if ema is not None:
+            with torch.no_grad():
+                for qe, qn in zip(ema.parameters(), net.parameters()):
+                    qe.mul_(args.ema).add_(qn.detach(), alpha=1 - args.ema)
         run_loss += loss.item()
+        if lc is not None:
+            run_cons += lc.item(); n_cons += 1
         if step % args.eval_every == 0 or step == args.steps:
             m = evaluate(net, sources, korf, device)
             m["step"] = step; m["loss"] = run_loss / args.eval_every; m["sec"] = round(time.time() - t0, 1)
-            run_loss = 0.0
+            if ema is not None:
+                m["cons_loss"] = run_cons / max(1, n_cons)
+            run_loss = 0.0; run_cons = 0.0; n_cons = 0
             log.append(m)
             print(json.dumps(m))
             ck = {"cfg": net.cfg, "state": net.state_dict(), "args": vars(args), "metrics": m}

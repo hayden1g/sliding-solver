@@ -398,5 +398,67 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    reach nearby or identical positions), so this measures misranking of DeepCubeA's exact path, not of reachable quality.
    Reporting solved/attempted (CLAUDE.md rule) was added to rank_check before these runs: as written, an unsolved
    board counted with our length = DeepCubeA's.
+   v5 ranking test (Dec 5 2026, one seed; code at 4057cc4; files `train/data/rank_dca_*`, `train/models/v5*`,
+   `train/models/v3_eval_rank.json`, `train/data/dev10_*`, `train/data/rank_v5_*`; run by `train/data/v5_pairs.sh`,
+   `v5_train.sh`, `dev10_run.sh`). Pairs: `train/rank_pairs.py` runs v3.pt `--amp --blend 0.05 --W 1000` (no retry,
+   3·MD+50 cap) on DeepCubeA TRAIN-split boards, skipping ids % 20 == 0 (the rank_check boards), never the test split.
+   At each depth t of DeepCubeA's solution (up to its length - 12) it records DeepCubeA's position s_t and our layer's
+   best 4 positions (negatives identical to s_t are marked invalid).
+   | Size | boards | records (valid negatives) | DeepCubeA's s_t already scores better than our layer's best | time |
+   |---|---|---|---|---|
+   | 6x6 | 744 | 120,642 (98.7%) | 19.6% of depths | 16 min |
+   | 7x7 | 767 | 208,416 (99.5%) | 32.4% | 39 min |
+   | 8x8 | 660 | 271,784 (99.6%) | 60.6% | 59 min |
+   `train.py --rank FILE@w`: with probability `--rank-share` 0.5 a step adds a batch of `--bs`/4 records with loss
+   w · mean softplus(score(s_t) - score(neg) + `--rank-margin` 1), score = h + `--rank-blend` 0.05 · sumsq as in beam_gpu.
+   Records of boards with id % 10 == 1 are held out (6x6 12,855; 7x7 and 8x8 capped at the first 20,000 in file order).
+   Metrics on them: pair_acc = share of (record, negative) pairs where s_t scores better, beats_all = share of records
+   where s_t beats all valid negatives, mean_margin = mean score(s_t) - score(neg). v5 = the exact v3 command (seed 0,
+   `--keep-all`) plus `--rank rank_dca_{6x6,7x7,8x8}.npz@1`, defaults otherwise, no consistency loss: 59.3 min (v3 35.6),
+   ~71 s per 2000 steps. Held-out rank metrics rise fast (8x8 pair_acc 0.937 at step 2k, 0.966 at 10k) and level off
+   after ~60k; rank_loss 1.78 (first 2000 steps) -> 0.026 (last).
+   End of training, v3 (`--eval-only` with the rank files) vs v5 (last eval). Upper files: start pred; over_label / mean_gap:
+   | Metric | v3 | v5 |
+   |---|---|---|
+   | rank 6x6 pair_acc / beats_all / mean_margin | 0.236 / 0.214 / +2.79 | 0.827 / 0.654 / -4.21 |
+   | rank 7x7 | 0.359 / 0.339 / +1.51 | 0.912 / 0.818 / -10.13 |
+   | rank 8x8 | 0.629 / 0.614 / -10.98 | 0.980 / 0.949 / -28.97 |
+   | 4x4 MAE / within1 | 0.861 / 68% | 0.848 / 68% |
+   | dca_5x5 (label 101.6) | 98.3; 0.34 / +0.01 | 99.3; 0.35 / -0.35 |
+   | dca_6x6 (label 174.4) | 173.7; 0.53 / -1.26 | 177.3; 0.70 / -3.57 |
+   | dca_7x7 (label 288.8) | 287.0; 0.59 / -1.55 | 290.2; 0.71 / -3.32 |
+   | dca_8x8 (label 425.1) | 435.9; 0.71 / -5.07 | 442.9; 0.71 / -6.35 |
+   | 10x10 (label 1026.7) | 993.7; 0.27 / +27.85 | 979.4; 0.23 / +30.73 |
+   | op_8x8 (label 286.5) | 267.9; 0.23 / +10.07 | 269.4; 0.24 / +7.68 |
+   | op2_6x6 (label 147.3) | 141.8; 0.11 / +3.84 | 144.3; 0.25 / +1.53 |
+   | op2_7x7 (label 209.8) | 204.7; 0.24 / +3.33 | 205.8; 0.33 / +1.88 |
+   | op2_8x8 (label 324.9) | 318.4; 0.27 / +3.71 | 321.0; 0.34 / +1.67 |
+   | Korf-50 (report-only) MAE / bias | 3.34 / -2.98 | 2.75 / -2.16 |
+   (bellman_mae is worse for v5 on every upper file except op2_7x7 (0.933 -> 0.931) and op2_8x8 (1.147 both), e.g.
+   dca_8x8 1.10 -> 1.19, op2_6x6 0.73 -> 0.83.)
+   Search, single nets, `--amp --blend 0.05 --W 1000`, default retry (v3/v3s1/v3s2 8x8 = the dev8 runs, v3 6x6 = dev9);
+   all solutions replayed (independently and with `compare.py`):
+   | Set | v5: solved, moves/MD, retried, s/board | v3 | v3s1 | v3s2 | v5 vs v3 shorter / equal / longer |
+   |---|---|---|---|---|---|
+   | dev_6x6 (30) | 30/30, 1.3626, 0, 1.07 | 30/30, 1.3758, 0, 1.07 | | | 16 / 4 / 10 (-0.96%) |
+   | dev_8x8 (20) | 20/20, 1.4608, 0, 4.48 | 20/20, 1.4717, 0, 4.51 | 20/20, 1.4660, 0, 4.48 | 20/20, 1.5052, 0, 4.60 | 11 / 2 / 7 (-0.74%) |
+   | dev2_8x8 (40) | 40/40, 1.4498, 0, 3.70 | 40/40, 1.4559, 0, 3.72 | 40/40, 1.4550, 0, 3.70 | 40/40, 1.4787, 0, 3.79 | 22 / 2 / 16 (-0.42%) |
+   | 8x8 combined (60) | 60/60, 1.4535, 0, 3.96 | 60/60, 1.4612, 0, 3.98 | 60/60, 1.4587, 0, 3.96 | 60/60, 1.4876, 0, 4.06 | 33 / 4 / 23 (-0.53%) |
+   Mean moves, 60 8x8 boards: v5 477.47, v3 480.00, v3s1 479.17, v3s2 488.67 (v5 vs v3s1 -0.35%, 32 / 3 / 25; vs v3s2
+   -2.29%, 46 / 2 / 12).
+   rank_check (same boards and settings as the rank check above; v3 7x7 single net run here as a reference):
+   | Run | solved | ours / DCA length | kept, % of depths | never ranked out | first ranked out: median, quartiles | kept by part of the path, 0-10% ... 90-100% |
+   |---|---|---|---|---|---|---|
+   | 8x8 v3 W=1000 | 34/35 | 1.1210 | 73.7 | 0/35 | 3%, 3% / 3% | 37 12 41 72 87 95 100 100 100 100 |
+   | 8x8 v5 W=1000 | 35/35 | 1.1081 | 73.4 | 0/35 | 3%, 3% / 4% | 38 16 35 67 90 96 100 100 100 100 |
+   | 7x7 v3 W=1000 | 41/41 | 1.0669 | 51.5 | 0/41 | 5%, 4% / 7% | 61 13 13 18 29 46 70 88 99 100 |
+   | 7x7 v5 W=1000 | 41/41 | 1.0712 | 57.7 | 0/41 | 5%, 4% / 7% | 59 12 21 26 44 63 78 92 99 100 |
+   (8x8 length ratios are over different solved sets: 34 vs 35 boards.)
+   Takeaway: the loss learns its target on held-out records (8x8 beats_all 0.61 -> 0.95, 7x7 0.34 -> 0.82, 6x6 0.21 ->
+   0.65), and Korf-50 improves (MAE 3.34 -> 2.75), but search barely moves: 8x8 -0.53% vs v3 and -0.35% vs v3s1, inside
+   the 2% seed spread; 6x6 -0.96%. In v5's own beam, DeepCubeA's position is still ranked out as early as with v3
+   (median 3% at 8x8, 5% at 7x7); kept fraction is up at 7x7 (51.5 -> 57.7%) and flat at 8x8 (73.7 -> 73.4%). The
+   negatives are v3's beam's best positions, while v5's beam keeps different ones, so held-out pair accuracy measured
+   against v3's layers does not carry over to v5's own cutoffs. One seed only.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

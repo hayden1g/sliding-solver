@@ -107,5 +107,27 @@ with tempfile.TemporaryDirectory() as tmp:
     tag = next((k for k in m if k.startswith("upper_")), None)
     check("training with --cons-weight runs and logs cons_loss + bellman metrics",
           ok and "cons_loss" in m and tag is not None and "bellman_mae" in m[tag], r.stderr[-600:])
+# ranking loss: synthetic pairs file, short run must finish and report rank metrics
+with tempfile.TemporaryDirectory() as tmp:
+    import numpy as np
+    pos = np.array([list(s) for s in states[:300]], np.uint8)
+    neg = np.array([[list(s) for s in states[300 + 4 * i:304 + 4 * i]] for i in range(300)], np.uint8)
+    rp = os.path.join(tmp, "r.npz")
+    np.savez(rp, pos=pos, neg=neg, valid=np.ones((300, 4), bool), board=np.arange(300, dtype=np.int32) // 10,
+             depth=np.ones(300, np.int32), n=np.int32(3))
+    p = os.path.join(tmp, "p.bin")
+    with open(p, "wb") as f:
+        f.write(struct.pack("<4sIII", b"SPD1", 3, 17, 0))
+        for bid, s in enumerate(states[:40]):
+            f.write(struct.pack("<IHBB9B", bid, dist[s], 0, 0, *s))
+    out = os.path.join(tmp, "m.pt")
+    r = subprocess.run([sys.executable, os.path.join(HERE, "train.py"), "--upper", p, "--rank", rp + "@1", "--steps", "20",
+                        "--eval-every", "10", "--bs", "64", "--ch", "8", "--blocks", "1", "--device", "cpu", "--out", out],
+                       capture_output=True, text=True)
+    ok = r.returncode == 0 and os.path.exists(out.replace(".pt", "_log.json"))
+    m = json.load(open(out.replace(".pt", "_log.json")))[-1] if ok else {}
+    check("training with --rank runs and logs rank_loss + pair_acc",
+          ok and "rank_loss" in m and any(k.startswith("rank_") and "pair_acc" in m[k] for k in m if isinstance(m[k], dict)),
+          r.stderr[-600:])
 print("all passed" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

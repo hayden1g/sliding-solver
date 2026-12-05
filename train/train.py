@@ -17,6 +17,12 @@ siblings a beam actually compares), get the target 1 + min_child h_ema(child), c
 bound (label, or label + 1 for a neighbour) and to at least its Manhattan distance. h_ema is an exponential moving
 average of the network (--ema decay), so targets move slowly. This gives every visited position a value tied
 to its neighbours, rather than only loose path labels.
+Ranking (--rank FILE.npz@w, from rank_pairs.py): at a depth t of a DeepCubeA solution, DeepCubeA's position
+should get a better beam score than the positions our beam liked best at that depth. With
+score = h + blend * (sum of squared tile distances) as in beam_gpu, the loss is
+    w * mean over valid negatives of softplus(score(pos) - score(neg) + margin)
+(--rank-margin, --rank-blend). With probability --rank-share a step adds one ranking batch of --bs // 4 records.
+Records of boards with id % 10 == 1 are held out for validation (rank accuracy).
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -107,6 +113,44 @@ def manhattan_t(cells, n):
     return torch.where(tile, (gr - r).abs() + (gc - c).abs(), torch.zeros_like(t)).sum(1).float()
 
 
+def sumsq_t(cells, n):
+    t = cells.long()
+    tile = t > 0
+    idx = torch.arange(n * n, device=cells.device)
+    r, c = idx // n, idx % n
+    gr = torch.where(tile, (t - 1) // n, r)
+    gc = torch.where(tile, (t - 1) % n, c)
+    d = (gr - r).abs() + (gc - c).abs()
+    return (d * d).sum(1).float()
+
+
+class RankSource:
+    def __init__(self, path, device, w):
+        z = np.load(path)
+        self.path, self.n, self.w = path, int(z["n"]), w
+        board = z["board"]
+        va = board % 10 == 1
+        to = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(device)  # noqa: E731
+        self.pos, self.neg, self.valid = to(z["pos"][~va]), to(z["neg"][~va]), to(z["valid"][~va])
+        k = np.nonzero(va)[0][:20000]
+        self.vpos, self.vneg, self.vvalid = to(z["pos"][k]), to(z["neg"][k]), to(z["valid"][k])
+        print(f"rank  {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.pos):,} records x top {self.neg.shape[1]}, "
+              f"val {len(k):,}, weight {w}")
+
+    def batch(self, bs, gen):
+        i = torch.randint(0, len(self.pos), (bs,), device=self.pos.device, generator=gen)
+        return self.pos[i], self.neg[i], self.valid[i]
+
+
+def rank_margins(net, pos, neg, valid, n, blend):
+    """score(pos) - score(neg) for every (record, negative); NaN where the negative is invalid."""
+    R, T, N = neg.shape
+    hp = net(pos, n)[0].float() + blend * sumsq_t(pos, n)
+    hn = net(neg.reshape(R * T, N), n)[0].float().view(R, T) + blend * sumsq_t(neg.reshape(R * T, N), n).view(R, T)
+    d = hp[:, None] - hn
+    return torch.where(valid, d, torch.full_like(d, float("nan")))
+
+
 @torch.no_grad()
 def bellman_target(target_net, cells, n):
     """1 + min over legal neighbours of target_net (0 for the solved position)."""
@@ -128,7 +172,7 @@ def predict(net, cells_np, n, device, bs=8192):
     return torch.cat(out).numpy() if out else np.zeros(0)
 
 
-def evaluate(net, sources, korf, device):
+def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05):
     net.eval()
     m = {}
     for s in sources:
@@ -157,6 +201,20 @@ def evaluate(net, sources, korf, device):
             with torch.no_grad():
                 res = (net(c, s.n)[0].float() - bellman_target(net, c, s.n)).cpu().numpy()
             m[tag].update({"bellman_mean": float(res.mean()), "bellman_mae": float(np.abs(res).mean())})
+    for r in (rank or []):
+        tag = f"rank_{r.n}x{r.n}_{os.path.splitext(os.path.basename(r.path))[0]}"
+        if len(r.vpos) == 0:
+            continue
+        ds = []
+        with torch.no_grad():
+            for i in range(0, len(r.vpos), 2048):
+                ds.append(rank_margins(net, r.vpos[i:i + 2048], r.vneg[i:i + 2048], r.vvalid[i:i + 2048], r.n, rank_blend))
+        d = torch.cat(ds)
+        ok = ~torch.isnan(d)
+        dv = d[ok]
+        best = torch.where(ok, d, torch.full_like(d, -float("inf"))).max(1).values  # vs the hardest valid negative
+        m[tag] = {"pair_acc": float((dv < 0).float().mean()), "beats_all": float((best < 0).float().mean()),
+                  "mean_margin": float(dv.mean())}
     if korf is not None:
         cells, opt, mdlc = korf
         p = predict(net, cells, 5, device)
@@ -183,6 +241,10 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=os.path.join(ROOT, "train/models/v0.pt"))
     ap.add_argument("--keep-all", action="store_true", help="also save a checkpoint per eval: <out>_step<N>.pt")
+    ap.add_argument("--rank", nargs="*", default=[], help="ranking pair files from rank_pairs.py, FILE.npz@weight")
+    ap.add_argument("--rank-share", type=float, default=0.5, help="probability that a step adds a ranking batch")
+    ap.add_argument("--rank-margin", type=float, default=1.0)
+    ap.add_argument("--rank-blend", type=float, default=0.05, help="blend used by the beam score (beam_gpu --blend)")
     ap.add_argument("--eval-only", default=None, help="load this checkpoint, print the validation metrics for the given data, exit")
     ap.add_argument("--cons-weight", type=float, default=0.0, help="weight of the Bellman consistency loss (0 = off)")
     ap.add_argument("--cons-start", type=int, default=10000, help="step at which the consistency loss starts")
@@ -201,6 +263,7 @@ def main():
         return p, args.under_weight
     sources = [Source(p, "exact", device) for p in args.exact] + \
               [Source(q, "upper", device, under=w) for q, w in map(split_w, args.upper)]
+    rank = [RankSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0), args.rank)]
     if not sources:
         sys.exit("no data: pass --exact and/or --upper")
     ex = [s for s in sources if s.kind == "exact"]
@@ -217,7 +280,7 @@ def main():
 
     if args.eval_only:
         from model import load
-        print(json.dumps(evaluate(load(args.eval_only, device), sources, korf, device)))
+        print(json.dumps(evaluate(load(args.eval_only, device), sources, korf, device, rank, args.rank_blend)))
         return
     net = ExcessNet(args.ch, args.blocks).to(device)
     print(f"params: {sum(p.numel() for p in net.parameters()):,}")
@@ -233,7 +296,7 @@ def main():
     rng = np.random.default_rng(args.seed)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     log = []
-    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0
+    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0
     for step in range(1, args.steps + 1):
         s = sources[rng.choice(len(sources), p=probs)]
         cells, y = s.batch(args.bs, gen)
@@ -259,6 +322,14 @@ def main():
             pc = pred[:k] if not off.any() else torch.where(off, net(cs, s.n)[0], pred[:k])
             lc = F.huber_loss(pc, t, delta=2.0)
             loss = loss + args.cons_weight * lc
+        lr_ = None
+        if rank and rng.random() < args.rank_share:
+            r = rank[rng.integers(len(rank))]
+            rp, rn, rv = r.batch(max(1, args.bs // 4), gen)
+            d = rank_margins(net, rp, rn, rv, r.n, args.rank_blend)
+            lr_ = F.softplus(torch.nan_to_num(d, nan=-1e4) + args.rank_margin)
+            lr_ = (lr_ * rv).sum() / rv.sum().clamp(min=1)
+            loss = loss + r.w * lr_
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
@@ -270,12 +341,16 @@ def main():
         run_loss += loss.item()
         if lc is not None:
             run_cons += lc.item(); n_cons += 1
+        if lr_ is not None:
+            run_rank += lr_.item(); n_rank += 1
         if step % args.eval_every == 0 or step == args.steps:
-            m = evaluate(net, sources, korf, device)
+            m = evaluate(net, sources, korf, device, rank, args.rank_blend)
             m["step"] = step; m["loss"] = run_loss / args.eval_every; m["sec"] = round(time.time() - t0, 1)
             if ema is not None:
                 m["cons_loss"] = run_cons / max(1, n_cons)
-            run_loss = 0.0; run_cons = 0.0; n_cons = 0
+            if rank:
+                m["rank_loss"] = run_rank / max(1, n_rank)
+            run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0
             log.append(m)
             print(json.dumps(m))
             ck = {"cfg": net.cfg, "state": net.state_dict(), "args": vars(args), "metrics": m}

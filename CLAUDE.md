@@ -332,5 +332,48 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Takeaway: 4x the parameters gives a small gain (vs v3: 4x4 MAE -6%, Korf-50 MAE -10%; 8x8 search -1.0% to -3.0% vs
    single seeds, the same size as the 2.0% spread between seeds). The held-out large-board label metrics are unchanged,
    which suggests net capacity is not the main bottleneck at 8x8. At equal search time, the 3-seed ensemble is 3.3% shorter than v3w.
+   v4 consistency test (Dec 5 2026, one seed; dev boards only; code at 3fac4b5; files `train/models/v4*`,
+   `train/models/v3_eval_cons.json`, `train/data/dev9_*`, run by `train/data/dev9_run.sh`). `train.py --cons-weight W`
+   (after `--cons-start` 10000 steps): on upper-bound batches, `--cons-frac` 0.5 of the positions (each swapped for a random
+   legal neighbour with probability `--cons-offpath` 0.5) get the Bellman target 1 + min over neighbours of an EMA copy
+   of the net (`--ema` 0.999), clipped to the position's upper bound (label, +1 for a neighbour) and to at least MD; Huber
+   loss. New eval metrics per upper file: bellman_mean / bellman_mae = residual h(s) - (1 + min_child h(child)) on up to
+   2000 validation positions. `--eval-only CKPT` prints the metrics of a checkpoint (v3.pt re-evaluated this way
+   reproduces its logged last eval). v4 = the exact v3 command (seed 0, `--keep-all`) plus `--cons-weight 1`: 67.7 min
+   (v3 35.6); ~41 s per 2000 steps before step 10000, ~86 s after (first window 10k-12k: 132.5 s).
+   End of training, v3 (`--eval-only`) vs v4 (last eval). Upper files: start pred; over_label / mean_gap / bellman_mean /
+   bellman_mae:
+   | Metric | v3 | v4 |
+   |---|---|---|
+   | 4x4 MAE / within1 | 0.861 / 68% | 0.846 / 68% |
+   | dca_5x5 (label 101.6) | 98.3; 0.34 / +0.01 / +0.12 / 0.54 | 98.1; 0.27 / +0.29 / +0.10 / 0.47 |
+   | dca_6x6 (label 174.4) | 173.7; 0.53 / -1.26 / +0.22 / 0.63 | 173.1; 0.46 / -0.83 / +0.16 / 0.53 |
+   | dca_7x7 (label 288.8) | 287.0; 0.59 / -1.55 / +0.40 / 0.85 | 285.2; 0.47 / -0.34 / +0.25 / 0.65 |
+   | dca_8x8 (label 425.1) | 435.9; 0.71 / -5.07 / +0.55 / 1.10 | 426.6; 0.55 / -1.81 / +0.31 / 0.77 |
+   | 10x10 (label 1026.7) | 993.7; 0.27 / +27.85 / +1.83 / 2.48 | 877.9; 0.00 / +87.16 / +0.72 / 1.22 |
+   | op_8x8 (label 286.5) | 267.9; 0.23 / +10.07 / +1.82 / 2.41 | 245.5; 0.01 / +27.35 / +0.43 / 0.93 |
+   | op2_6x6 (label 147.3) | 141.8; 0.11 / +3.84 / +0.26 / 0.73 | 141.2; 0.06 / +4.53 / +0.19 / 0.57 |
+   | op2_7x7 (label 209.8) | 204.7; 0.24 / +3.33 / +0.45 / 0.93 | 202.3; 0.14 / +5.08 / +0.25 / 0.66 |
+   | op2_8x8 (label 324.9) | 318.4; 0.27 / +3.71 / +0.63 / 1.15 | 312.2; 0.10 / +8.45 / +0.30 / 0.77 |
+   | Korf-50 (report-only) MAE / bias | 3.34 / -2.98 | 3.93 / -3.46 |
+   v4 cons_loss (mean over each 2000-step window) at steps 20k / 40k / 60k / 80k / 100k: 2.56 / 1.57 / 0.94 / 0.53 / 0.41.
+   Search, single nets, `--amp --blend 0.05 --W 1000`, default retry (v3/v3s1/v3s2 8x8 = the dev8 runs); all solutions
+   replayed (independently and with `compare.py`):
+   | Set | v4: solved, moves/MD, retried, s/board | v3 | v3s1 | v3s2 | v4 vs v3 shorter / equal / longer |
+   |---|---|---|---|---|---|
+   | dev_6x6 (30) | 30/30, 1.3699, 0, 1.05 | 30/30, 1.3758, 0, 1.07 | | | 16 / 0 / 14 (-0.43%) |
+   | dev_8x8 (20) | 20/20, 1.4584, 0, 4.69 | 20/20, 1.4717, 0, 4.51 | 20/20, 1.4660, 0, 4.48 | 20/20, 1.5052, 0, 4.60 | 13 / 1 / 6 (-0.91%) |
+   | dev2_8x8 (40) | 40/40, 1.4634, 0, 3.73 | 40/40, 1.4559, 0, 3.72 | 40/40, 1.4550, 0, 3.70 | 40/40, 1.4787, 0, 3.79 | 19 / 3 / 18 (+0.51%) |
+   | 8x8 combined (60) | 60/60, 1.4617, 0, 4.05 | 60/60, 1.4612, 0, 3.98 | 60/60, 1.4587, 0, 3.96 | 60/60, 1.4876, 0, 4.06 | 32 / 4 / 24 (+0.03%) |
+   Mean moves, 60 8x8 boards: v4 480.17, v3 480.00, v3s1 479.17, v3s2 488.67 (v4 vs v3s1 +0.21%, vs v3s2 -1.74%).
+   Profile (`endgame_check.py profile`, single net on its own single-net dev_8x8 solutions; rise of f(t) = t + net(s_t)
+   above f(0) in % of path length at t = 0, 10, ..., 100%):
+   v4.pt (net start 429.1, actual 480.1): 0.0 -1.0 -0.9 -0.2 1.0 2.3 3.7 5.3 7.1 8.9 10.5
+   v3.pt (net start 440.7, actual 484.5): 0.0 -2.5 -2.2 -1.4 0.0 1.2 2.8 4.4 5.8 7.4 9.0
+   Takeaway: the consistency loss does what it targets on the label metrics (bellman_mae down on every file, by 13% at
+   dca_5x5 to 61% at op_8x8; DeepCubeA over_label down, dca_8x8 start pred 435.9 -> 426.6 vs label 425.1), but it pulls large-board
+   estimates down: 10x10 starts 993.7 -> 877.9 (label 1026.7, over_label 0.00), op_8x8 267.9 -> 245.5, and Korf-50
+   gets worse (3.34 -> 3.93). Search is unchanged: 8x8 +0.03% vs v3 (inside the 2% seed spread), 6x6 -0.43%, and the
+   late climb of f is no flatter than v3's (10.5% vs 9.0% at 100%). One seed only.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

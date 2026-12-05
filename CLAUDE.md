@@ -299,5 +299,38 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    ~3-4x time; at 8x8 the second 4x (W=4000 -> 16000) adds only 0.6 points more (-2.96% -> -3.60%).
    W=16000 at dev_8x8 (1.3575) vs the DeepCubeA level on its test split (~1.29) is a different board set,
    so it is not a head-to-head.
+   v3 capacity test (Dec 4 2026, no code changes; dev boards only; files `train/models/v3w*`,
+   `train/data/dev8_*`, run by `train/data/dev8_run.sh`). v3w = the exact v3 command (args read back from the
+   v3.pt checkpoint, seed 0, `--keep-all`) with `--ch 128` (v3 used `--ch 64 --blocks 8`, so only the width
+   changes): 2,375,425 params (v3 597,889), 59.2 min (v3 35.6). First 2000 steps 469 s (startup), then
+   ~62 s per 2000 steps (v3 ~41). Final training loss 0.241 vs 0.475 for v3, but the held-out metrics barely move.
+   End of training (last eval of each log):
+   | Metric | v3 | v3s1 | v3s2 | v3w |
+   |---|---|---|---|---|
+   | 4x4 MAE / within1 | 0.861 / 68% | 0.855 / 68% | 0.862 / 68% | 0.809 / 70% |
+   | dca_5x5 start pred (label 101.6); over_label / mean_gap | 98.3; 0.34 / +0.01 | 98.3; 0.32 / +0.05 | 98.7; 0.36 / -0.15 | 98.5; 0.31 / -0.01 |
+   | dca_6x6 start pred (label 174.4); over_label / mean_gap | 173.7; 0.53 / -1.26 | 173.0; 0.50 / -1.10 | 173.4; 0.49 / -0.93 | 173.7; 0.51 / -1.20 |
+   | dca_7x7 start pred (label 288.8); over_label / mean_gap | 287.0; 0.59 / -1.55 | 286.1; 0.56 / -1.16 | 285.5; 0.57 / -1.34 | 286.3; 0.58 / -1.46 |
+   | dca_8x8 start pred (label 425.1); over_label / mean_gap | 435.9; 0.71 / -5.07 | 437.4; 0.71 / -5.48 | 437.7; 0.71 / -5.15 | 438.1; 0.74 / -5.60 |
+   | 10x10 start pred (label 1026.7); over_label / mean_gap | 993.7; 0.27 / +27.85 | 980.8; 0.25 / +27.53 | 985.2; 0.32 / +23.25 | 981.3; 0.23 / +28.63 |
+   | op_8x8 start pred (label 286.5); over_label / mean_gap | 267.9; 0.23 / +10.07 | 267.6; 0.24 / +11.41 | 269.2; 0.23 / +9.64 | 267.9; 0.25 / +9.28 |
+   | op2_6x6 start pred (label 147.3); over_label / mean_gap | 141.8; 0.11 / +3.84 | 141.5; 0.11 / +4.19 | 141.6; 0.10 / +4.07 | 142.2; 0.09 / +3.88 |
+   | op2_7x7 start pred (label 209.8); over_label / mean_gap | 204.7; 0.24 / +3.33 | 204.3; 0.26 / +3.45 | 203.3; 0.26 / +3.45 | 203.5; 0.28 / +3.15 |
+   | op2_8x8 start pred (label 324.9); over_label / mean_gap | 318.4; 0.27 / +3.71 | 317.2; 0.28 / +3.90 | 318.4; 0.27 / +3.64 | 318.1; 0.31 / +3.28 |
+   | Korf-50 (report-only) MAE / bias | 3.34 / -2.98 | 3.28 / -2.83 | 3.57 / -3.04 | 3.01 / -2.46 |
+   Search, single nets, `--amp --blend 0.05 --W 1000`, default retry, dev_8x8 + dev2_8x8 (60 boards); all
+   solutions replayed (independently and with `compare.py`):
+   | Net | solved | mean moves | moves/MD (all 60) | retried | s/board | v3w shorter / equal / longer |
+   |---|---|---|---|---|---|---|
+   | v3w | 60/60 | 474.20 | 1.4435 | 0 | 10.1 | |
+   | v3 | 60/60 | 480.00 | 1.4612 | 0 | 4.0 | 36 / 3 / 21 (-1.21%) |
+   | v3s1 | 60/60 | 479.17 | 1.4587 | 0 | 4.0 | 39 / 4 / 17 (-1.04%) |
+   | v3s2 | 60/60 | 488.67 | 1.4876 | 0 | 4.1 | 51 / 1 / 8 (-2.96%) |
+   (Per set: v3w 1.4602 / 1.4352 on dev_8x8 / dev2_8x8; v3 1.4717 / 1.4559; v3s1 1.4660 / 1.4550; v3s2 1.5052 / 1.4787.)
+   For reference, the v3 ensemble of the three seeds at the same settings (dev6 runs) on the same 60 boards gives
+   1.3965 (mean 458.77) at 10.6 s/board, about v3w's cost per board.
+   Takeaway: 4x the parameters gives a small gain (vs v3: 4x4 MAE -6%, Korf-50 MAE -10%; 8x8 search -1.0% to -3.0% vs
+   single seeds, i.e. inside the 2% spread between seeds). The held-out large-board label metrics are unchanged,
+   so capacity is not the bottleneck at 8x8. At equal search time, the 3-seed ensemble is 3.3% shorter than v3w.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.

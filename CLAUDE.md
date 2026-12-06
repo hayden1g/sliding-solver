@@ -462,3 +462,36 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    against v3's layers does not carry over to v5's own cutoffs. One seed only.
 5. Self-training on polished solutions; lower-bound pipeline (additive PDBs for 6x6, bounded IDA*)
    to report a certified gap per board.
+6. External labeler: DeepCubeA fork (Dec 5 2026, feasibility test; dev boards only). dph's fork
+   (https://github.com/dphdmn/DeepCubeA at 5a80e6b, MIT; models for 4x4-7x7 by Agostinelli et al.) lives OUTSIDE the
+   repo (local path in `CLAUDE.local.md`); its code and weights are never committed. Runs with our `.venv` (only
+   matplotlib added), `solve.py --language python` (weighted A*, weight 0.8, nnet batch 10000), on the GPU (cuda:0,
+   `MIOPEN_FIND_MODE=FAST`). Its letters are tile directions like ours; `train/dca_convert.py` turns its log
+   (`results/output.txt`) or `_solutions.txt` into id,moves,md,seconds,solution and replays every solution (fails on
+   any invalid one). Smoke test: README 5x5 example, 116 moves, 16.0 s search (21.7 s wall). First 5 DeepCubeA
+   TRAIN-split 6x6 boards: 157/163/197/166/177 vs the sheet's 157/161/195/166/175 (+0.7%).
+   New dev set: `gen_data boards 7 30 3007000000000` -> `train/data/dev_7x7.txt` (no repeats with other 7x7 files).
+   Runs (files `train/data/dca_*`; runners `dca_run.sh`, `dca_run_each.py` there, local). DeepCubeA batch size
+   ("bs") 4000 is its default; all solutions replayed (`dca_convert.py`, `compare.py`). s/board for DeepCubeA = its
+   own search time per board (excludes ~6-10 s process start + model load); median in brackets.
+   | Set | Run | solved | moves/MD | s/board | DeepCubeA vs v3 ens: shorter / equal / longer |
+   |---|---|---|---|---|---|
+   | dev_6x6 (30) | DeepCubeA bs 4000 | 30/30 | 1.3036 | 57.8 [44.8] | 28 / 1 / 1 (-3.85%) |
+   | dev_6x6 (30) | v3 ens W=1000 (dev6 run) | 30/30 | 1.3558 | 2.5 | |
+   | dev_6x6 first 10 | DeepCubeA bs 4000 | 10/10 | 1.3007 | 82.7 [44.8] | 10 / 0 / 0 (-3.83%) |
+   | dev_6x6 first 10 | DeepCubeA bs 1000 | 9/10 | 1.3005 (9 solved) | 11.3 [6.3] | 9 / 0 / 0 (-3.59%) |
+   | dev_6x6 first 10 | v3 ens W=1000 | 10/10 | 1.3525 | 2.5 | |
+   | dev_7x7 (30) | DeepCubeA bs 4000 | 30/30 | 1.3252 | 55.7 [49.9] | 24 / 1 / 5 (-2.01%) |
+   | dev_7x7 (30) | v3 ens W=1000 | 30/30 | 1.3524 | 5.8 | |
+   (v3 ens = v3, v3s1, v3s2 `--agg mean --amp --blend 0.05 --W 1000`, default retry, 0 retried.) bs 1000 vs bs 4000 on
+   the 9 boards both solved: +0.50% (0 shorter / 5 equal / 4 longer). dev_6x6 board 6 is hard for DeepCubeA: 389 s at
+   bs 4000 (next slowest 88 s); at bs 1000 the search grew past ~11 GB and was stopped at 162 s by a free-RAM guard, so
+   the bs 1000 set stopped after 10 boards (3-minute rule). Python A* has no node or time cap: a hard board can use
+   all RAM. Memory: one 7x7 board at bs 4000 peaks at ~7 GB; run one board per process (`dca_run_each.py`). In one
+   long process (dev_7x7 boards 0-16) the search took 66 s/board vs 42 s for boards 17-29 run one per process, and
+   the process had reached 12.5 GB when Claude Code's low-memory reaper stopped the shell (the orphaned search had to
+   be killed by hand); different boards, so the per-process speedup is not a controlled comparison.
+   Takeaway: on dev boards DeepCubeA is 3.9% (6x6) / 2.0% (7x7) shorter than the v3 ensemble at W=1000, at ~20x /
+   ~10x the time per board; bs 1000 keeps most of the quality at ~1/4-1/7 of bs 4000's search time (mean without
+   board 6 / median) but fails on the hardest board. Usable as an offline labeler for 6x6/7x7 training boards (with
+   a per-board time and memory cap); it has no 8x8+ model.

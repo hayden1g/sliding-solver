@@ -20,6 +20,7 @@ truth, and a strong classical beam-search baseline to beat.
 | `train/gpu_check.py` | PyTorch GPU smoke test and small-CNN throughput benchmark |
 | `train/make_data.sh`, `train/check_data.py` | Build the v0 training set; check every file replays as legal paths with consistent labels |
 | `train/fetch_dca.py` | Downloads, replays and splits dph's public DeepCubeA solves (5x5–8x8) into train / held-out test |
+| `train/dca_convert.py` | Converts output of dph's DeepCubeA fork (run outside this repo) to our CSV, replaying every solution |
 | `train/best_of.py` | Keeps the shortest valid solution per board across solution files |
 | `train/compare.py` | Board-by-board comparison of two solution files (or against known optimal lengths); replays both |
 | `train/make_data_v1.sh` | v1 data: DeepCubeA train paths + fresh 10x10 baseline/polish paths |
@@ -116,6 +117,8 @@ head-to-head test set and never used for training. The data is not redistributed
 * Beam baseline: scoring and search structure adapted from daanbe's sliding-puzzle solver (JS port: https://github.com/dphdmn/daanbotjs).
 * DeepCubeA solve data: shared by dph (YouTube playlist "Sliding puzzle AI solves"); solver by
   Agostinelli et al. (github.com/forestagostinelli/DeepCubeA), 8x8 model trained by Daanbe.
+* DeepCubeA fork used as an external labeler: dph's sliding-puzzle fork (https://github.com/dphdmn/DeepCubeA, MIT);
+  models by Agostinelli et al. Run outside this repo; its code and model weights are not redistributed here.
 * Korf/Felner 50 instances: R. E. Korf and A. Felner, "Disjoint pattern database heuristics",
   Artificial Intelligence 134 (2002); list taken from `fuzxxl/24puzzle` (`doc/korf.txt`).
 

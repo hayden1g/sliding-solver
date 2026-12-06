@@ -593,5 +593,6 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Takeaway: the gap to DeepCubeA is the net, not the search. Our beam with DeepCubeA's net matches DeepCubeA's own
    A* (6x6 W=4000 1.2977 vs 1.3036, never longer; 7x7 W=4000 1.3255 vs 1.3252, equal on 29/30) at 1/14 / 1/6 of its search
    time per board, while our ensemble in DeepCubeA's A* is no better than in our beam (-0.47% / +0.34%). At 7x7 W=1000,
-   DeepCubeA's net in our beam gains only 0.54% over our ensemble; at W=4000 it gains 1.5% more, so at 7x7 its advantage
-   needs the wider beam (v3 ensemble at 7x7 W=4000 not run).
+   DeepCubeA's net in our beam is only 0.54% shorter than our ensemble; going to W=4000 shortens its solutions by 1.45%
+   (1.3450 -> 1.3255; our ensemble at 6x6 gains 1.73% from the same step). Whether the 7x7 gap between the nets grows with
+   width is open: v3 ensemble at 7x7 W=4000 not run.

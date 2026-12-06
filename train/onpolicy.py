@@ -21,7 +21,9 @@ Every path is replayed. Positions shared by two rows get two upper-bound labels;
 lets the smaller one dominate.
 
   python train/onpolicy.py build BOARDS ORIG.csv PREFIX OUT RESOLVED.csv [RESOLVED.csv ...]
-RESOLVED files must be named ..._cutXX_....csv (XX = cut percent), with ids = rows of PREFIX_cut.csv.
+RESOLVED files must be named ..._cutXX_....csv (XX = cut percent), with ids = rows of PREFIX_cut.csv. Any solver's
+output works if it has id and solution columns (a valid column, if present, must be 1; rows without one are kept and
+replayed). A cut at 0% (endgame_check cut --fracs 0,...) re-solves the start board itself.
 """
 import argparse
 import csv
@@ -57,7 +59,7 @@ def cmd_build(a):
             sys.exit(f"cannot find _cutXX in {rf}")
         mm = {int(r["row"]): r for r in meta if r["cut"] == m.group(1)}
         for r in csv.DictReader(open(rf)):
-            if r["valid"] != "1" or int(r["id"]) not in mm:
+            if r.get("valid", "1") != "1" or not r.get("solution") or int(r["id"]) not in mm:
                 continue
             row = mm[int(r["id"])]
             key = (int(row["board"]), int(row["cut_index"]))

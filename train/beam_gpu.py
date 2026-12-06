@@ -320,7 +320,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("boards")
     ap.add_argument("out")
-    ap.add_argument("--model", default=None, help="checkpoint, or comma-separated checkpoints for an ensemble")
+    ap.add_argument("--model", default=None, help="checkpoint, or comma-separated checkpoints for an ensemble; "
+                                                   "dca:FORKDIR uses DeepCubeA's net from a local fork (4x4-7x7)")
     ap.add_argument("--agg", default="mean", choices=["mean", "max", "ucb"],
                     help="ensemble aggregation: mean, max (pessimistic), ucb (mean + lam * std)")
     ap.add_argument("--lam", type=float, default=1.0)
@@ -347,7 +348,13 @@ def main():
     if args.heuristic == "net":
         if not args.model:
             sys.exit("--model is required for --heuristic net")
-        net = [load_model(m, dev) for m in args.model.split(",")]
+        net = []
+        for m in args.model.split(","):
+            if m.startswith("dca:"):  # DeepCubeA's network from a local fork checkout (see xsearch.py)
+                from xsearch import load_dca_net
+                net.append(load_dca_net(m[4:], n, dev))
+            else:
+                net.append(load_model(m, dev))
     t0 = time.time()
     S = Searcher(n, dev, net, args.heuristic, args.K, amp=args.amp, blend=args.blend, chunk=args.chunk,
                  agg=args.agg, lam=args.lam)

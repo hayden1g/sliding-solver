@@ -495,3 +495,65 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    ~10x the time per board; bs 1000 keeps most of the quality at ~1/4-1/7 of bs 4000's search time (mean without
    board 6 / median) but fails on the hardest board. Usable as an offline labeler for 6x6/7x7 training boards (with
    a per-board time and memory cap); it has no 8x8+ model.
+   Round 3 with DeepCubeA labels / v6 (Dec 5-6 2026; one seed; code at 44817df, no other code changes; files
+   `train/data/op3_*`, `path_op3_*`, `dev11_*`, `train/models/v6*`, `train/models/v3_eval_op3.json`; runners
+   `train/data/op3_dca_run.sh`, `dca_run_skip.py`, `v6_train.sh`, `dev11_run.sh`, `op3_report.py`, local). Fresh TRAINING
+   boards: `gen_data boards N 200 230N000000000` for N = 6, 7 -> `op3_boards_NxN.txt` (no repeats within them or with any
+   other board file in train/data, train/ext, data). v3 ensemble `--agg mean --amp --blend 0.05 --W 1000` solve: 6x6
+   200/200, 1.3596, 0 retried, 2.0 s/board; 7x7 200/200, 1.3661, 0 retried, 5.2 s/board. Cut at 0/40/60/80% (cut 0 = the
+   start board). Every cut state re-solved by DeepCubeA (bs 1000, `--language python`) with `dca_run_skip.py`: 10 boards
+   per process; a board whose search passes 120 s or that drives free RAM below 3 GB is killed; in a multi-board process
+   the finished boards are kept and the unfinished ones (including the one running) are retried one per process; a
+   single-board process that hits a guard skips its board (logged in `*.skipped`). The first attempt at 6x6 cut 0 was
+   stopped by Claude Code's low-memory reaper (0 boards finished, orphaned 6.9 GB search killed by hand); rerun with the
+   reaper off (`CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`). All DeepCubeA solutions replayed (`dca_convert.py`, and
+   again in `onpolicy.py build`). Remainders = ours (original v3 ensemble suffix from the cut) vs DeepCubeA's from the
+   same state, over the boards DeepCubeA solved; s/board = DeepCubeA's search time, mean [median].
+   | Cut | 6x6 solved, skipped | s/board | ours vs DCA rem | DCA shorter | sh/eq/lo | 7x7 solved, skipped | s/board | ours vs DCA rem | DCA shorter | sh/eq/lo |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | 0 | 186/200, 14 (RAM) | 9.2 [8.8] | 182.32 vs 176.52 | 3.18% | 170/10/6 | 200/200, 0 | 17.0 [17.4] | 299.43 vs 293.00 | 2.15% | 156/13/31 |
+   | 40 | 200/200, 0 | 5.3 [5.5] | 110.28 vs 108.62 | 1.51% | 108/91/1 | 200/200, 0 | 9.8 [10.1] | 179.66 vs 172.56 | 3.95% | 193/5/2 |
+   | 60 | 200/200, 0 | 3.3 [3.3] | 73.57 vs 73.22 | 0.48% | 28/172/0 | 200/200, 0 | 6.4 [6.5] | 119.77 vs 116.87 | 2.42% | 135/62/3 |
+   | 80 | 200/200, 0 | 1.5 [1.4] | 36.78 vs 36.78 | 0.00% | 0/200/0 | 200/200, 0 | 3.0 [3.0] | 59.90 vs 59.56 | 0.55% | 19/181/0 |
+   Wall time per cut (80/60/40/0): 6x6 6.4 / 12.9 / 19.7 / 49.3 min, 7x7 11.8 / 23.7 / 35.1 / 60.1 min (3.7 h in all).
+   All 14 skips are RAM-guard skips at 6x6 cut 0 (11 chunk kills; no board reached the 120 s cap). Free RAM outside
+   DeepCubeA was only ~5-11 GB during that run (a browser held ~12 GB); at 7x7 nothing was skipped. The skipped boards are
+   harder: our length 204.2, MD 152.8 vs 182.3 / 133.9 for the 186 solved ones (their 40/60/80% cuts were solved).
+   `onpolicy.py build`: 6x6 "200 boards: original 183.8 moves (1.3596 x MD), best 178.2 (1.3181 x MD), improved on 179";
+   506 paths (200 best / 179 abandoned / 127 resolve), 81,117 positions. 7x7 "original 299.4 moves (1.3661 x MD), best
+   290.2 (1.3240 x MD), improved on 196"; 703 paths (200 / 196 / 307), 155,690 positions. check_data OK on both.
+   (Round 2 with W=8000 re-solves from the v2 ensemble: 6x6 1.3614 -> 1.3492, 7x7 1.3817 -> 1.3634.)
+   v6 = the exact v3 command (seed 0, `--keep-all`) plus `path_op3_6x6.bin@0.5 path_op3_7x7.bin@0.5`; no --rank, no
+   consistency loss; 34.7 min (v3 35.6). End of training, v3 (`--eval-only` on v6's data; reproduces v3's logged last eval
+   on every shared file) vs v6 (last eval). Upper files: start pred; over_label / mean_gap / bellman_mean / bellman_mae:
+   | Metric | v3 | v6 |
+   |---|---|---|
+   | 4x4 MAE / within1 | 0.861 / 68% | 0.863 / 68% |
+   | dca_5x5 (label 101.6) | 98.3; 0.34 / +0.01 / +0.12 / 0.54 | 98.7; 0.34 / -0.08 / +0.12 / 0.54 |
+   | dca_6x6 (label 174.4) | 173.7; 0.53 / -1.26 / +0.22 / 0.63 | 173.7; 0.54 / -1.47 / +0.22 / 0.65 |
+   | dca_7x7 (label 288.8) | 287.0; 0.59 / -1.55 / +0.40 / 0.85 | 287.4; 0.61 / -1.94 / +0.34 / 0.82 |
+   | dca_8x8 (label 425.1) | 435.9; 0.71 / -5.07 / +0.55 / 1.10 | 436.5; 0.72 / -5.37 / +0.57 / 1.12 |
+   | 10x10 (label 1026.7) | 993.7; 0.27 / +27.85 / +1.83 / 2.48 | 987.8; 0.22 / +29.90 / +2.00 / 2.67 |
+   | op_8x8 (label 286.5) | 267.9; 0.23 / +10.07 / +1.82 / 2.41 | 267.7; 0.23 / +10.19 / +1.75 / 2.36 |
+   | op2_6x6 (label 147.3) | 141.8; 0.11 / +3.84 / +0.26 / 0.73 | 142.1; 0.12 / +3.61 / +0.25 / 0.73 |
+   | op2_7x7 (label 209.8) | 204.7; 0.24 / +3.33 / +0.45 / 0.93 | 204.3; 0.27 / +3.30 / +0.47 / 0.95 |
+   | op2_8x8 (label 324.9) | 318.4; 0.27 / +3.71 / +0.63 / 1.15 | 319.8; 0.28 / +3.33 / +0.61 / 1.15 |
+   | op3_6x6 (label 149.3) | 141.6; 0.12 / +3.40 / +0.16 / 0.63 | 149.0; 0.28 / +1.24 / +0.21 / 0.63 |
+   | op3_7x7 (label 236.9) | 226.5; 0.20 / +5.17 / +0.27 / 0.82 | 236.1; 0.31 / +1.63 / +0.38 / 0.87 |
+   | Korf-50 (report-only) MAE / bias | 3.34 / -2.98 | 3.05 / -2.50 |
+   Search, single nets, `--amp --blend 0.05 --W 1000`, default retry (v3 6x6 = dev9, v3/v3s1/v3s2 8x8 = dev8, v3 7x7 run
+   here); all solutions replayed (`compare.py`, and independently for the 8x8 combined row):
+   | Set | v6: solved, moves/MD, retried, s/board | v3 | v3s1 | v3s2 | v6 vs v3 shorter / equal / longer |
+   |---|---|---|---|---|---|
+   | dev_6x6 (30) | 30/30, 1.3699, 0, 1.06 | 30/30, 1.3758, 0, 1.07 | | | 15 / 4 / 11 (-0.43%) |
+   | dev_7x7 (30) | 30/30, 1.4050, 0, 2.19 | 30/30, 1.4132, 0, 2.23 | | | 17 / 1 / 12 (-0.58%) |
+   | dev_8x8 (20) | 20/20, 1.4891, 0, 4.55 | 20/20, 1.4717, 0, 4.51 | 20/20, 1.4660, 0, 4.48 | 20/20, 1.5052, 0, 4.60 | 8 / 1 / 11 (+1.18%) |
+   | dev2_8x8 (40) | 40/40, 1.4632, 0, 3.77 | 40/40, 1.4559, 0, 3.72 | 40/40, 1.4550, 0, 3.70 | 40/40, 1.4787, 0, 3.79 | 17 / 2 / 21 (+0.50%) |
+   | 8x8 combined (60) | 60/60, 1.4718, 0, 4.03 | 60/60, 1.4612, 0, 3.98 | 60/60, 1.4587, 0, 3.96 | 60/60, 1.4876, 0, 4.06 | 25 / 3 / 32 (+0.73%) |
+   Mean moves, 60 8x8 boards: v6 483.50, v3 480.00, v3s1 479.17, v3s2 488.67 (v6 vs v3s1 +0.90%, 27 / 2 / 31; vs v3s2
+   -1.06%, 34 / 4 / 22).
+   Takeaway: DeepCubeA re-solves improve our own beam's 6x6/7x7 solutions by 3.1% / 3.1% per board (round 2 with our
+   W=8000 beam: 0.9% / 1.3%), almost all from cuts at 0-40% (at 80% it matches our remainder on 200/200 6x6 boards). v6
+   learns the new labels on held-out op3 positions (start pred 141.6 -> 149.0 vs label 149.3 at 6x6, 226.5 -> 236.1 vs
+   236.9 at 7x7) and Korf-50 improves (3.34 -> 3.05), with every other label metric unchanged. Search barely moves:
+   -0.43% (6x6) and -0.58% (7x7) on 30 dev boards each, +0.73% at 8x8, all inside the 2% seed spread. One seed only.

@@ -557,3 +557,41 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    learns the new labels on held-out op3 positions (start pred 141.6 -> 149.0 vs label 149.3 at 6x6, 226.5 -> 236.1 vs
    236.9 at 7x7) and Korf-50 improves (3.34 -> 3.05), with every other label metric unchanged. Search barely moves:
    -0.43% (6x6) and -0.58% (7x7) on 30 dev boards each, +0.73% at 8x8, all inside the 2% seed spread. One seed only.
+   2x2 cross-test (Dec 6 2026; dev boards only; code at 3e5c8fd; files `train/data/xs_*`, runner `xs_run.sh`, report
+   `xs_report.py`, local). {our v3 ensemble, DeepCubeA's net} x {our beam, DeepCubeA's weighted A*}. `train/xsearch.py
+   astar` runs the fork's own AStar class (weight 0.8, batch 1000) with either heuristic; `beam_gpu.py --model dca:FORK`
+   puts DeepCubeA's net in our beam. Harness check: xsearch with DeepCubeA's net on dev_6x6 boards 0-4 reproduces the
+   fork's bs 1000 run exactly (171/197/188/171/179, identical solution strings). New cells: DeepCubeA's net in our beam
+   `--blend 0 --amp`, W=1000 and 4000, default retry (0 retried in all four runs); our v3 ensemble (v3, v3s1, v3s2, mean)
+   in DeepCubeA's A* `--blend 0 --amp --time-cap 120`, 10 boards per process (first chunk 10/10 solved, so no blend 0.05
+   run; slowest board 15.0 s at 6x6, 23.4 s at 7x7; free RAM stayed above 3.5 GB). Existing cells: our beam + v3 ensemble
+   = dev6 (6x6 W=1000), dev7 (6x6 W=4000), `dca_v3ens_7x7` (7x7 W=1000); DeepCubeA A* + net = the feasibility runs above.
+   All solutions replayed (`xs_report.py`). moves/MD over each run's solved boards; s/board = beam_gpu wall per board, or
+   per-board search time for A*, mean [median]; vs DCA = board by board against DeepCubeA's own bs 4000 solution (change =
+   ratio of summed moves).
+   | Size | Search \ net | v3 ensemble: solved, moves/MD, s/board | DeepCubeA's net: solved, moves/MD, s/board |
+   |---|---|---|---|
+   | 6x6 | our beam W=1000 | 30/30, 1.3558, 2.5 | 30/30, 1.3045, 1.15 |
+   | 6x6 | our beam W=4000 | 30/30, 1.3324, 7.9 | 30/30, 1.2977, 4.17 |
+   | 6x6 | DCA A* bs 1000 | 30/30, 1.3494, 9.3 [8.8] | 9/10 (first 10), 1.3005, 11.3 [6.3] |
+   | 6x6 | DCA A* bs 4000 | | 30/30, 1.3036, 57.8 [44.8] |
+   | 7x7 | our beam W=1000 | 30/30, 1.3524, 5.8 | 30/30, 1.3450, 2.31 |
+   | 7x7 | our beam W=4000 | | 30/30, 1.3255, 8.67 |
+   | 7x7 | DCA A* bs 1000 | 30/30, 1.3570, 17.8 [17.1] | |
+   | 7x7 | DCA A* bs 4000 | | 30/30, 1.3252, 55.7 [49.9] |
+   vs DeepCubeA bs 4000, shorter / equal / longer (change):
+   | Cell | 6x6 (30) | 7x7 (30) |
+   |---|---|---|
+   | our beam + DCA net W=1000 | 2 / 21 / 7 (+0.07%) | 3 / 1 / 26 (+1.50%) |
+   | our beam + DCA net W=4000 | 4 / 26 / 0 (-0.45%) | 0 / 29 / 1 (+0.02%) |
+   | DCA A* + v3 ens bs 1000 | 0 / 2 / 28 (+3.52%) | 4 / 4 / 22 (+2.40%) |
+   | our beam + v3 ens W=1000 (existing) | 1 / 1 / 28 (+4.01%) | 5 / 1 / 24 (+2.05%) |
+   (6x6 first 10 vs DeepCubeA bs 1000, 9 boards both solved: beam + DCA net W=1000 1 / 8 / 0, W=4000 4 / 5 / 0, A* + v3
+   ens 0 / 0 / 9. A* + v3 ens solves board 6, which DeepCubeA bs 1000 did not finish, in 10.0 s.)
+   Same net, other search: v3 ensemble in DCA A* vs in our beam W=1000: 6x6 13 / 9 / 8 (-0.47%), 7x7 13 / 5 / 12 (+0.34%).
+   Same search, other net: DeepCubeA's net vs v3 ensemble in our beam W=1000: 6x6 28 / 2 / 0 (-3.78%), 7x7 18 / 3 / 9 (-0.54%).
+   Takeaway: the gap to DeepCubeA is the net, not the search. Our beam with DeepCubeA's net matches DeepCubeA's own
+   A* (6x6 W=4000 1.2977 vs 1.3036, never longer; 7x7 W=4000 1.3255 vs 1.3252, equal on 29/30) at 1/14 / 1/6 of its search
+   time per board, while our ensemble in DeepCubeA's A* is no better than in our beam (-0.47% / +0.34%). At 7x7 W=1000,
+   DeepCubeA's net in our beam gains only 0.54% over our ensemble; at W=4000 it gains 1.5% more, so at 7x7 its advantage
+   needs the wider beam (v3 ensemble at 7x7 W=4000 not run).

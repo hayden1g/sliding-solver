@@ -23,6 +23,11 @@ score = h + blend * (sum of squared tile distances) as in beam_gpu, the loss is
     w * mean over valid negatives of softplus(score(pos) - score(neg) + margin)
 (--rank-margin, --rank-blend). With probability --rank-share a step adds one ranking batch of --bs // 4 records.
 Records of boards with id % 10 == 1 are held out for validation (rank accuracy).
+Teacher (--teacher dca:FORKDIR, sizes --teacher-sizes): distillation from DeepCubeA's network (dph's fork; 4x4-7x7).
+On every batch of a teacher size, the positions -- each swapped for a random legal neighbour with probability
+--teacher-offpath, the siblings a beam compares -- get the teacher's cost-to-go as a target (Huber, weight
+--teacher-weight). Evals then report, for those sizes, MAE vs the teacher and how often net and teacher agree on the
+order of a position's children (top1: same best child; pairs: same order of each pair of children).
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -172,7 +177,29 @@ def predict(net, cells_np, n, device, bs=8192):
     return torch.cat(out).numpy() if out else np.zeros(0)
 
 
-def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05):
+@torch.no_grad()
+def teacher_agreement(net, teacher, cells, n):
+    """MAE vs teacher, and agreement on the order of each position's children (top-1 and pairwise)."""
+    p = net(cells, n)[0].float()
+    t = teacher(cells, n)[0].float()
+    ch, ok = children(cells, n)
+    B = len(cells)
+    hn = net(ch.view(B * 4, -1), n)[0].float().view(B, 4)
+    ht = teacher(ch.view(B * 4, -1), n)[0].float().view(B, 4)
+    inf = torch.full_like(hn, float("inf"))
+    hn, ht = torch.where(ok, hn, inf), torch.where(ok, ht, inf)
+    top1 = (hn.argmin(1) == ht.argmin(1)).float().mean()
+    agree = tot = 0.0
+    for i in range(4):
+        for j in range(i + 1, 4):
+            v = ok[:, i] & ok[:, j] & ((ht[:, i] - ht[:, j]).abs() > 0.5)  # pairs the teacher clearly orders
+            agree += float((((hn[:, i] - hn[:, j]) * (ht[:, i] - ht[:, j])) > 0)[v].sum())
+            tot += float(v.sum())
+    return {"teacher_mae": float((p - t).abs().mean()), "teacher_bias": float((p - t).mean()),
+            "child_top1": float(top1), "child_pairs": agree / max(1.0, tot)}
+
+
+def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=None):
     net.eval()
     m = {}
     for s in sources:
@@ -201,6 +228,8 @@ def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05):
             with torch.no_grad():
                 res = (net(c, s.n)[0].float() - bellman_target(net, c, s.n)).cpu().numpy()
             m[tag].update({"bellman_mean": float(res.mean()), "bellman_mae": float(np.abs(res).mean())})
+            if teachers and s.n in teachers:
+                m[tag].update(teacher_agreement(net, teachers[s.n], c, s.n))
     for r in (rank or []):
         tag = f"rank_{r.n}x{r.n}_{os.path.splitext(os.path.basename(r.path))[0]}"
         if len(r.vpos) == 0:
@@ -241,6 +270,10 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=os.path.join(ROOT, "train/models/v0.pt"))
     ap.add_argument("--keep-all", action="store_true", help="also save a checkpoint per eval: <out>_step<N>.pt")
+    ap.add_argument("--teacher", default=None, help="distill from DeepCubeA's net: dca:FORKDIR")
+    ap.add_argument("--teacher-sizes", default="6,7", help="board sizes that get the teacher loss (fork has 4-7)")
+    ap.add_argument("--teacher-weight", type=float, default=1.0)
+    ap.add_argument("--teacher-offpath", type=float, default=0.5, help="probability of a random neighbour instead")
     ap.add_argument("--rank", nargs="*", default=[], help="ranking pair files from rank_pairs.py, FILE.npz@weight")
     ap.add_argument("--rank-share", type=float, default=0.5, help="probability that a step adds a ranking batch")
     ap.add_argument("--rank-margin", type=float, default=1.0)
@@ -264,6 +297,18 @@ def main():
     sources = [Source(p, "exact", device) for p in args.exact] + \
               [Source(q, "upper", device, under=w) for q, w in map(split_w, args.upper)]
     rank = [RankSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0), args.rank)]
+    teachers = {}
+    if args.teacher:
+        kind, fork = args.teacher.split(":", 1)
+        if kind != "dca":
+            sys.exit("--teacher must be dca:FORKDIR")
+        from xsearch import load_dca_net
+        for tn in sorted({int(x) for x in args.teacher_sizes.split(",") if x}):
+            teachers[tn] = load_dca_net(fork, tn, device)
+            for q in teachers[tn].parameters():
+                q.requires_grad_(False)
+        print(f"teacher: DeepCubeA net for sizes {sorted(teachers)}, weight {args.teacher_weight}, "
+              f"off-path {args.teacher_offpath}")
     if not sources:
         sys.exit("no data: pass --exact and/or --upper")
     ex = [s for s in sources if s.kind == "exact"]
@@ -280,7 +325,7 @@ def main():
 
     if args.eval_only:
         from model import load
-        print(json.dumps(evaluate(load(args.eval_only, device), sources, korf, device, rank, args.rank_blend)))
+        print(json.dumps(evaluate(load(args.eval_only, device), sources, korf, device, rank, args.rank_blend, teachers)))
         return
     net = ExcessNet(args.ch, args.blocks).to(device)
     print(f"params: {sum(p.numel() for p in net.parameters()):,}")
@@ -296,7 +341,7 @@ def main():
     rng = np.random.default_rng(args.seed)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     log = []
-    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0
+    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0
     for step in range(1, args.steps + 1):
         s = sources[rng.choice(len(sources), p=probs)]
         cells, y = s.batch(args.bs, gen)
@@ -322,6 +367,19 @@ def main():
             pc = pred[:k] if not off.any() else torch.where(off, net(cs, s.n)[0], pred[:k])
             lc = F.huber_loss(pc, t, delta=2.0)
             loss = loss + args.cons_weight * lc
+        lt = None
+        if teachers and s.n in teachers:
+            cs = cells
+            off = torch.rand(len(cs), device=device, generator=gen) < args.teacher_offpath
+            if off.any():
+                ch, ok = children(cs, s.n)
+                pick = torch.multinomial(ok.float(), 1, generator=gen).squeeze(1)
+                cs = torch.where(off[:, None], ch[torch.arange(len(cs), device=device), pick], cs)
+            with torch.no_grad():
+                tt = teachers[s.n](cs, s.n)[0].float()
+            pt = net(cs, s.n)[0] if off.any() else pred
+            lt = F.huber_loss(pt, tt, delta=2.0)
+            loss = loss + args.teacher_weight * lt
         lr_ = None
         if rank and rng.random() < args.rank_share:
             r = rank[rng.integers(len(rank))]
@@ -343,14 +401,18 @@ def main():
             run_cons += lc.item(); n_cons += 1
         if lr_ is not None:
             run_rank += lr_.item(); n_rank += 1
+        if lt is not None:
+            run_teach += lt.item(); n_teach += 1
         if step % args.eval_every == 0 or step == args.steps:
-            m = evaluate(net, sources, korf, device, rank, args.rank_blend)
+            m = evaluate(net, sources, korf, device, rank, args.rank_blend, teachers)
             m["step"] = step; m["loss"] = run_loss / args.eval_every; m["sec"] = round(time.time() - t0, 1)
             if ema is not None:
                 m["cons_loss"] = run_cons / max(1, n_cons)
             if rank:
                 m["rank_loss"] = run_rank / max(1, n_rank)
-            run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0
+            if teachers:
+                m["teacher_loss"] = run_teach / max(1, n_teach)
+            run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0
             log.append(m)
             print(json.dumps(m))
             ck = {"cfg": net.cfg, "state": net.state_dict(), "args": vars(args), "metrics": m}

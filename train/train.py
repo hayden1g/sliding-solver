@@ -26,8 +26,13 @@ Records of boards with id % 10 == 1 are held out for validation (rank accuracy).
 Teacher (--teacher dca:FORKDIR, sizes --teacher-sizes): distillation from DeepCubeA's network (dph's fork; 4x4-7x7).
 On every batch of a teacher size, the positions -- each swapped for a random legal neighbour with probability
 --teacher-offpath, the siblings a beam compares -- get the teacher's cost-to-go as a target (Huber, weight
---teacher-weight). Evals then report, for those sizes, MAE vs the teacher and how often net and teacher agree on the
-order of a position's children (top1: same best child; pairs: same order of each pair of children).
+--teacher-weight). With --teacher-mode order the teacher's values are not copied, only its ordering: for each of
+--teacher-frac of a batch's positions, all distinct positions two moves away (the kind of same-depth set a beam layer
+compares) are scored by both nets, and every pair the teacher orders by more than 0.5 gets the pairwise logistic loss
+softplus((h_better - h_worse) / --teacher-tau). That is scale-free, so it cannot conflict with the upper-bound labels
+(DeepCubeA's net overestimates uniformly random boards, by ~50 moves at 7x7 starts). Evals then report, for those
+sizes, MAE vs the teacher and how often net and teacher agree on the order of a position's children (top1: same best
+child; pairs: same order of each pair of children) and of its two-move neighbourhood (grand_pairs).
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -199,6 +204,36 @@ def teacher_agreement(net, teacher, cells, n):
             "child_top1": float(top1), "child_pairs": agree / max(1.0, tot)}
 
 
+def two_step(cells, n):
+    """Positions two moves away: (B, 16, N) cells and a (B, 16) mask of valid ones that differ from the start."""
+    B, N = cells.shape
+    ch, ok = children(cells, n)
+    gc, gok = children(ch.view(B * 4, N), n)
+    gc = gc.view(B, 16, N)
+    gok = (gok.view(B, 4, 4) & ok[:, :, None]).view(B, 16)
+    gok &= (gc != cells[:, None, :]).any(2)
+    return gc, gok
+
+
+def order_pairs_loss(h, t, ok, tau=1.0, gap=0.5):
+    """Mean softplus((h_i - h_j) / tau) over valid pairs with t_i < t_j - gap; also the share already ordered right."""
+    dt = t[:, :, None] - t[:, None, :]
+    dh = h[:, :, None] - h[:, None, :]
+    v = (dt < -gap) & ok[:, :, None] & ok[:, None, :]
+    if not v.any():
+        return h.sum() * 0, 1.0
+    return F.softplus(dh[v] / tau).mean(), float((dh[v] < 0).float().mean())
+
+
+@torch.no_grad()
+def grand_agreement(net, teacher, cells, n):
+    gc, gok = two_step(cells, n)
+    B = len(cells)
+    hn = net(gc.view(B * 16, -1), n)[0].float().view(B, 16)
+    ht = teacher(gc.view(B * 16, -1), n)[0].float().view(B, 16)
+    return order_pairs_loss(hn, ht, gok)[1]
+
+
 def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=None):
     net.eval()
     m = {}
@@ -230,6 +265,7 @@ def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=No
             m[tag].update({"bellman_mean": float(res.mean()), "bellman_mae": float(np.abs(res).mean())})
             if teachers and s.n in teachers:
                 m[tag].update(teacher_agreement(net, teachers[s.n], c, s.n))
+                m[tag]["grand_pairs"] = grand_agreement(net, teachers[s.n], c[:500], s.n)
     for r in (rank or []):
         tag = f"rank_{r.n}x{r.n}_{os.path.splitext(os.path.basename(r.path))[0]}"
         if len(r.vpos) == 0:
@@ -274,6 +310,10 @@ def main():
     ap.add_argument("--teacher-sizes", default="6,7", help="board sizes that get the teacher loss (fork has 4-7)")
     ap.add_argument("--teacher-weight", type=float, default=1.0)
     ap.add_argument("--teacher-offpath", type=float, default=0.5, help="probability of a random neighbour instead")
+    ap.add_argument("--teacher-mode", default="value", choices=["value", "order"],
+                    help="value: copy the teacher's cost-to-go; order: only its ordering of two-move neighbourhoods")
+    ap.add_argument("--teacher-frac", type=float, default=0.25, help="order mode: fraction of a batch used")
+    ap.add_argument("--teacher-tau", type=float, default=1.0, help="order mode: logistic temperature, in moves")
     ap.add_argument("--rank", nargs="*", default=[], help="ranking pair files from rank_pairs.py, FILE.npz@weight")
     ap.add_argument("--rank-share", type=float, default=0.5, help="probability that a step adds a ranking batch")
     ap.add_argument("--rank-margin", type=float, default=1.0)
@@ -307,8 +347,9 @@ def main():
             teachers[tn] = load_dca_net(fork, tn, device)
             for q in teachers[tn].parameters():
                 q.requires_grad_(False)
-        print(f"teacher: DeepCubeA net for sizes {sorted(teachers)}, weight {args.teacher_weight}, "
-              f"off-path {args.teacher_offpath}")
+        print(f"teacher: DeepCubeA net for sizes {sorted(teachers)}, mode {args.teacher_mode}, weight "
+              f"{args.teacher_weight}" + (f", off-path {args.teacher_offpath}" if args.teacher_mode == "value" else
+                                         f", frac {args.teacher_frac}, tau {args.teacher_tau}"))
     if not sources:
         sys.exit("no data: pass --exact and/or --upper")
     ex = [s for s in sources if s.kind == "exact"]
@@ -368,7 +409,15 @@ def main():
             lc = F.huber_loss(pc, t, delta=2.0)
             loss = loss + args.cons_weight * lc
         lt = None
-        if teachers and s.n in teachers:
+        if teachers and s.n in teachers and args.teacher_mode == "order":
+            k = max(1, int(len(cells) * args.teacher_frac))
+            gc, gok = two_step(cells[:k], s.n)
+            with torch.no_grad():
+                ht = teachers[s.n](gc.view(k * 16, -1), s.n)[0].float().view(k, 16)
+            hn = net(gc.view(k * 16, -1), s.n)[0].float().view(k, 16)
+            lt, _ = order_pairs_loss(hn, ht, gok, tau=args.teacher_tau)
+            loss = loss + args.teacher_weight * lt
+        elif teachers and s.n in teachers:
             cs = cells
             off = torch.rand(len(cs), device=device, generator=gen) < args.teacher_offpath
             if off.any():

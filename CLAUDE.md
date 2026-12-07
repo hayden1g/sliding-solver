@@ -763,3 +763,55 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    a third of its time per board. Width helps B about as much as it helps DeepCubeA's net (W=1000 -> 4000: -0.95% / -1.48%
    vs -0.52% / -1.45%), so the gap to DeepCubeA's net in our beam stays about the same (6x6 +1.87% -> +1.43%, 7x7 +1.48% ->
    +1.45%). At 6x6, B at W=1000 matches the v3 ensemble at W=4000 (-0.26%) at 1/7 of its time per board. One seed.
+   v9: ordering-only on 4x4-7x7, 3 seeds, ensemble (Dec 6-7 2026; dev boards only plus a report-only head-to-head; code at
+   9bad2a1, no code changes after it; files `train/models/v9*`, `train/data/dev16_*`, `train/data/h2h_v9ens_*`; runners
+   `train/data/v9_train.sh`, `dev16_run.sh`, report `dev16_report.py`, local). v9 / v9s1 / v9s2 = v8b's recipe (`--label-weight 0
+   --teacher dca:FORK --teacher-mode order`, 30k steps) with the teacher on all four DeepCubeA sizes: `--exact exact4.bin
+   --exact-share 0.15`, `--upper` v8b's 6x6/7x7 files plus path_dca_5x5@0.5, `--teacher-sizes 4,5,6,7`, seeds 0/1/2 (with label
+   weight 0 these files supply positions only): 70.3 / 67.9 / 60.9 min. The first v9s2 run was stopped by Claude Code's
+   low-memory reaper at ~10k steps (partial files kept in `train/models/v9s2_reaped/`); v9s2 was retrained from scratch with
+   the same command and the reaper off (`CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`). Ensemble: `beam_gpu.py --agg smean`
+   divides each member's predictions by that member's std over one board's positions in the current beam layer, then
+   averages (ordering-only nets have arbitrary, different scales). Its statistics were made per board, so a board's beam does
+   not depend on the other boards in its batch, before any v9 search ran (9bad2a1).
+   End of training, v9 / v9s1 / v9s2 (v8b at 30k for reference), grand_pairs / child_pairs / child_top1:
+   dca_5x5 0.893 / 0.926 / 0.934, 0.896 / 0.926 / 0.917, 0.898 / 0.925 / 0.922 (v8b: not trained on 5x5);
+   dca_6x6 0.924 / 0.940 / 0.923, 0.923 / 0.937 / 0.917, 0.922 / 0.942 / 0.911 (v8b 0.925 / 0.938 / 0.930);
+   dca_7x7 0.923 / 0.929 / 0.921, 0.918 / 0.923 / 0.916, 0.925 / 0.922 / 0.913 (v8b 0.918 / 0.923 / 0.903).
+   Values have no scale, as with v8b: dca_7x7 start pred 1003 / 988 / 1018 (label 288.8), Korf-50 mean 301 / 304 / 311.
+   Search, `--amp --blend 0 --W 1000`, default retry (ens = v9, v9s1, v9s2 `--agg smean`; B = v8b, dev14 / dev15; v3 ens = dev6 /
+   `dca_v3ens_7x7` / dev16 at 10x10, `--agg mean --blend 0.05`). All boards solved in every run; 0 retried except v9 on dev_8x8
+   (1); all solutions replayed (`dev16_report.py`). moves/MD (s/board):
+   | Set | v9 | v9s1 | v9s2 | v9 ens | B | v3 ens |
+   |---|---|---|---|---|---|---|
+   | dev_6x6 (30) | 1.3270 (1.03) | 1.3275 (1.03) | 1.3245 (1.02) | 1.3206 (2.67) | 1.3289 (1.07) | 1.3558 (2.50) |
+   | dev_7x7 (30) | 1.3631 (2.13) | 1.3570 (2.13) | 1.3606 (2.13) | 1.3588 (6.15) | 1.3649 (2.15) | 1.3524 (5.81) |
+   | dev_8x8 (20) | 1.4268 (6.12) | 1.4101 (4.17) | 1.4271 (4.32) | 1.4122 (12.74) | 1.4165 (4.26) | 1.4083 (11.72) |
+   | dev2_8x8 (40) | 1.4126 (3.54) | 1.4111 (3.48) | 1.4221 (3.59) | 1.4032 (10.64) | 1.4143 (3.59) | 1.3907 (10.07) |
+   | 8x8 combined (60) | 1.4174 | 1.4108 | 1.4237 | 1.4062 | 1.4150 | 1.3965 |
+   | dev_10x10 (10) | | | | 1.4686 (41.5) | | 1.4807 (39.3) |
+   (dev_10x10 for reference: baseline W=10000 1.5744, v1 W=4000 blend 0.05 1.7727.) Shorter / equal / longer:
+   | Set | ens vs v3 ens | ens vs B | ens vs single seeds v9 / v9s1 / v9s2 | single seeds vs B |
+   |---|---|---|---|---|
+   | dev_6x6 | 25 / 2 / 3 (-2.59%) | 16 / 11 / 3 (-0.62%) | -0.48% / -0.51% / -0.29% | -0.15% / -0.11% / -0.33% |
+   | dev_7x7 | 13 / 3 / 14 (+0.47%) | 16 / 6 / 8 (-0.45%) | -0.31% / +0.14% / -0.13% | -0.13% / -0.58% / -0.31% |
+   | 8x8 combined | 24 / 5 / 31 (+0.69%) | 30 / 5 / 25 (-0.62%) | -0.79% / -0.32% / -1.23% | +0.16% / -0.30% / +0.62% |
+   | dev_10x10 | 5 / 0 / 5 (-0.82%) | | | |
+   (ens vs DeepCubeA's net in our beam at W=1000: 6x6 4 / 7 / 19 (+1.23%), 7x7 6 / 3 / 21 (+1.02%). Spread among the three v9
+   seeds: 0.2% at 6x6, 0.45% at 7x7, 0.9% at 8x8; v3 seeds 2.0% at 8x8.)
+   Width, v9 ens W=4000 (dev_6x6 / dev_7x7): 30/30, 1.3114, 10.34 s/board / 30/30, 1.3350, 24.47 s/board; vs ens W=1000
+   13 / 16 / 1 (-0.70%) / 22 / 6 / 2 (-1.75%); vs B W=4000 11 / 16 / 3 (-0.37%) / 20 / 3 / 7 (-0.73%); vs DeepCubeA's net in our
+   beam W=4000 0 / 12 / 18 (+1.05%) / 6 / 8 / 16 (+0.71%); vs DeepCubeA A* bs 4000 2 / 13 / 15 (+0.60%) / 6 / 7 / 17 (+0.74%);
+   vs v3 ens W=4000 (6x6 only) 21 / 8 / 1 (-1.58%).
+   Head-to-head (report-only), v9 ens W=1000, first 50 boards of the DeepCubeA test split, replayed by `compare.py`:
+   | Size | ours solved, mean, moves/MD | DeepCubeA mean, moves/MD | vs DeepCubeA sh / eq / lo | v3 ens mean (h2h runs) | vs v3 ens sh / eq / lo | s/board |
+   |---|---|---|---|---|---|---|
+   | 6x6 | 50/50, 181.80, 1.3266 | 177.84, 1.2977 | 1 / 4 / 45 (+2.23%) | 185.88 | 39 / 9 / 2 (-2.19%) | 2.39 |
+   | 7x7 | 50/50, 295.48, 1.3480 | 285.28, 1.3015 | 0 / 0 / 50 (+3.58%) | 298.00 | 26 / 8 / 16 (-0.85%) | 5.90 |
+   | 8x8 | 50/50, 469.24, 1.4115 | 430.00, 1.2935 | 0 / 0 / 50 (+9.13%) | 461.80 | 16 / 1 / 33 (+1.61%) | 10.50 |
+   Takeaway: adding the 4x4/5x5 teacher sizes changes nothing measurable: single v9 seeds are within ±0.6% of v8b at every
+   size. The three seeds agree closely (0.2-0.9% spread vs 2% for v3 seeds), so the smean ensemble gains only 0.3-1.2% over
+   single seeds and 0.5-0.6% over v8b, at ~3x the time per board. Against the v3 ensemble at about equal time it is shorter at
+   6x6 (-2.6% dev, -2.2% test), even at 7x7 (+0.5% dev, -0.85% test) and 10x10 (-0.8%, 10 boards), and longer at 8x8 (+0.7% dev,
+   +1.6% test). Behind DeepCubeA on its test split by +2.2% / +3.6% / +9.1% (6x6 / 7x7 / 8x8; v3 ens +4.5% / +4.5% / +7.4%).
+   At W=4000 the ensemble is +0.6% / +0.7% behind DeepCubeA's own A* on dev_6x6 / dev_7x7.

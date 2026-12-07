@@ -728,3 +728,38 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    (grand_pairs +0.017 / +0.005; teacher_loss flat at ~0.41 vs B's 0.12) and search is unchanged at 6x6/7x7 (-0.78% /
    +0.00%, blend 0.05) and worse at 8x8 (+2.66%), where the 30k-vs-100k training length is a confound. The stopped
    100k-step v8 showed the same pattern as A over its first 8k steps. One seed each.
+   v8b transfer and width (Dec 6 2026; dev boards only; no code changes; files `train/data/dev15_*`; runner
+   `dev15_run.sh`, report `dev15_report.py`, local). v8b.pt (ordering only, trained on 6x6/7x7 only), single net, `--amp
+   --blend 0`, default retry; 0 retried in every run; all solutions replayed (`dev15_report.py` via `compare.py`).
+   8x8 transfer, W=1000 (others: v6 = dev11, v3 = dev8, v7 / A blend 0.05 = dev12 / dev14):
+   | Set | B blend 0 | v6 | v3 | v7 blend 0.05 | A blend 0.05 | B vs v6 | B vs v3 |
+   |---|---|---|---|---|---|---|---|
+   | dev_8x8 (20) | 20/20, 1.4165, 4.26 | 20/20, 1.4891, 4.55 | 20/20, 1.4717, 4.51 | 20/20, 1.4933, 4.61 | 20/20, 1.5082, 4.67 | 19 / 1 / 0 (-4.88%) | 18 / 1 / 1 (-3.76%) |
+   | dev2_8x8 (40) | 40/40, 1.4143, 3.59 | 40/40, 1.4632, 3.77 | 40/40, 1.4559, 3.72 | 40/40, 1.4836, 3.79 | 40/40, 1.5124, 3.91 | 33 / 1 / 6 (-3.34%) | 32 / 1 / 7 (-2.86%) |
+   | 8x8 combined (60) | 60/60, 1.4150 | 60/60, 1.4718 | 60/60, 1.4612 | 60/60, 1.4869 | 60/60, 1.5110 | 52 / 2 / 6 (-3.86%) | 50 / 2 / 8 (-3.16%) |
+   (solved, moves/MD, s/board.) Mean moves, 60 8x8 boards: B 464.83, v3 480.00, v6 483.50, v7 488.43, A 496.37 (B vs v7
+   55 / 2 / 3, -4.83%; vs A 53 / 1 / 6, -6.35%). For reference, earlier runs on the same 60 boards: v3 ensemble (3 nets,
+   W=1000, dev6) 1.3965 (mean 458.77, 10.6 s/board); v3w (4x params) 1.4435.
+   Width, W=4000, 6x6 / 7x7 (DeepCubeA's net in our beam = xs runs `--blend 0`; DeepCubeA A* bs 4000 = the feasibility runs,
+   its search time per board; v3 ensemble W=4000 = dev7, 6x6 only):
+   | Run | dev_6x6: solved, moves/MD, s/board | dev_7x7: solved, moves/MD, s/board |
+   |---|---|---|
+   | B W=1000 (dev14) | 30/30, 1.3289, 1.07 | 30/30, 1.3649, 2.15 |
+   | B W=4000 | 30/30, 1.3163, 3.09 | 30/30, 1.3447, 7.42 |
+   | DCA net in our beam W=4000 | 30/30, 1.2977, 4.17 | 30/30, 1.3255, 8.67 |
+   | DCA A* bs 4000 | 30/30, 1.3036, 57.8 | 30/30, 1.3252, 55.7 |
+   | v3 ensemble W=4000 | 30/30, 1.3324, 7.9 | |
+   B W=4000 vs each, shorter / equal / longer:
+   | vs | dev_6x6 | dev_7x7 |
+   |---|---|---|
+   | B W=1000 | 20 / 9 / 1 (-0.95%) | 25 / 2 / 3 (-1.48%) |
+   | DCA net in our beam W=4000 | 0 / 8 / 22 (+1.43%) | 5 / 4 / 21 (+1.45%) |
+   | DCA A* bs 4000 | 2 / 8 / 20 (+0.97%) | 5 / 4 / 21 (+1.48%) |
+   | v3 ensemble W=4000 | 20 / 5 / 5 (-1.21%) | |
+   (B W=1000 vs DCA net in our beam W=4000: 0 / 3 / 27 (+2.41%) at 6x6, 1 / 2 / 27 (+2.97%) at 7x7; vs DCA A* bs 4000 +1.95% /
+   +3.00%; vs v3 ensemble W=4000 at 6x6: 11 / 7 / 12 (-0.26%).)
+   Takeaway: B's ordering transfers to 8x8, a size it never saw: -3.86% vs v6 and -3.16% vs v3 on 60 dev boards, shorter on
+   52 / 50 of them, outside the 2% seed spread among v3 seeds; the single net is 1.3% behind the 3-net v3 ensemble at about
+   a third of its time per board. Width helps B about as much as it helps DeepCubeA's net (W=1000 -> 4000: -0.95% / -1.48%
+   vs -0.52% / -1.45%), so the gap to DeepCubeA's net in our beam stays about the same (6x6 +1.87% -> +1.43%, 7x7 +1.48% ->
+   +1.45%). At 6x6, B at W=1000 matches the v3 ensemble at W=4000 (-0.26%) at 1/7 of its time per board. One seed.

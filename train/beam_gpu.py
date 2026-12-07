@@ -63,11 +63,15 @@ class Searcher:
     def __init__(self, n, device, net=None, heuristic="net", K=12, seed=12345, seen_layers=32,
                  amp=False, blend=0.0, chunk=16384, agg="mean", lam=1.0):
         """net: one network or a list (an ensemble). agg combines ensemble predictions per state:
-        mean, max (most pessimistic cost) or ucb (mean + lam * std across members)."""
+        mean, max (most pessimistic cost), ucb (mean + lam * std across members), or smean: each member divided by its
+        own standard deviation over one board's positions in the current beam layer, then averaged -- for nets
+        trained on ordering only, whose values have arbitrary, different scales. A positive scale per member, board and
+        layer does not change that member's ordering within the board's layer, and per-board statistics keep a board's
+        beam independent of the other boards in its batch."""
         self.n, self.N, self.dev = n, n * n, device
         self.nets = list(net) if isinstance(net, (list, tuple)) else ([net] if net is not None else [])
         self.net = self.nets[0] if self.nets else None
-        if agg not in ("mean", "max", "ucb"):
+        if agg not in ("mean", "max", "ucb", "smean"):
             raise ValueError(f"unknown agg {agg}")
         self.agg, self.lam = agg, lam
         self.heuristic, self.seen_layers = heuristic, seen_layers
@@ -114,8 +118,9 @@ class Searcher:
         d = (gr - self.r).abs() + (gc - self.c).abs()
         return (d * d).sum(1).float()
 
-    def estimate(self, cells):
-        """Network cost-to-go (ensemble-aggregated), without the blend term."""
+    def estimate(self, cells, groups=None):
+        """Network cost-to-go (ensemble-aggregated), without the blend term. groups (board id per position) sets the
+        sets over which smean computes each member's std; None = all positions of this call form one set."""
         m, C = len(cells), self.chunk
         pad = (-m) % C
         if pad:  # fixed chunk shape -> MIOpen tunes once per board size
@@ -132,12 +137,29 @@ class Searcher:
             return P.max(0).values
         if self.agg == "ucb":
             return P.mean(0) + self.lam * P.std(0)
+        if self.agg == "smean":
+            return (P / self._group_std(P, groups).clamp(min=1e-6)).mean(0)
         return P.mean(0)
 
-    def score(self, cells):
+    @staticmethod
+    def _group_std(P, groups):
+        """Sample std of each member's predictions within each group, broadcast back to positions (members x m).
+        Two-pass (mean, then squared deviations) in float64; a group of one position gets 0 (clamped by the caller)."""
+        P = P.double()
+        if groups is None:
+            groups = torch.zeros(P.shape[1], dtype=torch.long, device=P.device)
+        u, g = torch.unique(groups, return_inverse=True)
+        G = len(u)
+        cnt = torch.bincount(g, minlength=G).double()
+        sums = torch.zeros(P.shape[0], G, dtype=P.dtype, device=P.device).index_add_(1, g, P)
+        dev = P - (sums / cnt)[:, g]
+        ss = torch.zeros_like(sums).index_add_(1, g, dev * dev)
+        return (ss / (cnt - 1).clamp(min=1)).sqrt()[:, g].float()
+
+    def score(self, cells, groups=None):
         if self.heuristic == "md2":
             return self.sumsq(cells)
-        s = self.estimate(cells)
+        s = self.estimate(cells, groups)
         if self.blend:
             s = s + self.blend * self.sumsq(cells)
         return s
@@ -231,6 +253,8 @@ class Searcher:
             wb = torch.full((B,), W, dtype=torch.long, device=dev)
             sw = None
         else:
+            if self.heuristic == "net" and self.agg == "smean":
+                raise ValueError("a width schedule needs a length estimate; smean values have no scale")
             est = self.estimate(cells) if self.heuristic == "net" else 1.3 * self.manhattan_t(cells)
             sw = torch.round(switch * est).long()                # first layer that uses W2
             wb = torch.full((B,), W, dtype=torch.long, device=dev)
@@ -269,7 +293,7 @@ class Searcher:
                         i = int(hit[j])
                         best_len[b] = t
                         best[b] = (g + 1, int(idx[par[i]]), int(mv[i]), ch[i].clone(), nz[i].clone(), hh[i].clone())
-            s = self.score(ch)
+            s = self.score(ch, cb)
             # best W per board: order by (board, score, hash) -- ties broken by the state's own hash, so a
             # board gets the same beam whatever else is in the batch; rank within board < W
             o0 = torch.argsort(hh, stable=True)
@@ -322,8 +346,9 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--model", default=None, help="checkpoint, or comma-separated checkpoints for an ensemble; "
                                                    "dca:FORKDIR uses DeepCubeA's net from a local fork (4x4-7x7)")
-    ap.add_argument("--agg", default="mean", choices=["mean", "max", "ucb"],
-                    help="ensemble aggregation: mean, max (pessimistic), ucb (mean + lam * std)")
+    ap.add_argument("--agg", default="mean", choices=["mean", "max", "ucb", "smean"],
+                    help="ensemble aggregation: mean, max (pessimistic), ucb (mean + lam * std), smean (scale-free mean, "
+                         "for ordering-only nets; use with --blend 0)")
     ap.add_argument("--lam", type=float, default=1.0)
     ap.add_argument("--heuristic", default="net", choices=["net", "md2"])
     ap.add_argument("--W", type=int, default=1000)

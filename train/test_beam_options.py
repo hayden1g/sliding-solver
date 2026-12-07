@@ -7,6 +7,7 @@ Exact invariants:
   * switch 0 gives the same solutions as a constant width W2
   * an ensemble of one network repeated, aggregated by max, gives the same solutions as that network alone
   * with a schedule, a board's result does not depend on the other boards in its batch
+  * smean: invariant to a member's scale; per-board statistics, so a board's result does not depend on its batch
 """
 import os
 import random
@@ -83,5 +84,40 @@ x = ens["ucb"].solve_batch(boards, 8, caps, W2=16, switch=0.4)
 check("net: ensemble + schedule solutions replay (unsolved allowed: random nets)",
       all(y is None or bg.replay(b, n, y) for b, y in zip(boards, x)))
 
+# smean: scale-free mean -- a member scaled by any positive factor gets the same weight
+big = bg.Searcher(n, "cpu", [netA, netB], "net", K=2, agg="smean")
+e = big.estimate(cells)
+pa_, pb_ = P[0], P[1]
+ref = pa_ / pa_.std() + pb_ / pb_.std()
+check("net: smean aggregation", torch.allclose(e * 2, ref, atol=1e-4))
+
+
+class Scaled(torch.nn.Module):
+    def __init__(self, net, k):
+        super().__init__(); self.net, self.k = net, k
+    def forward(self, c, n):
+        return (self.net(c, n)[0] * self.k,)
+
+
+e2 = bg.Searcher(n, "cpu", [netA, Scaled(netB, 37.0)], "net", K=2, agg="smean").estimate(cells)
+check("net: smean is invariant to a member's scale", torch.allclose(e, e2, atol=1e-4))
+
+# per-group statistics: smean over two groups == smean of each group on its own
+grp = torch.tensor([0, 0, 1, 1, 1, 0, 1, 0])
+c8 = torch.tensor([scramble(n, 30, 200 + i) for i in range(8)], dtype=torch.uint8)
+eg = big.estimate(c8, grp)
+sep = torch.empty(8)
+for k in (0, 1):
+    sep[grp == k] = big.estimate(c8[grp == k])
+check("net: smean per group == each group alone", torch.allclose(eg, sep, atol=1e-4), (eg, sep))
+sm = big.solve_batch(boards, 8, caps)
+check("net: smean beam is batch-independent", sm == [big.solve_batch([b], 8, [120])[0] for b in boards])
+check("net: smean solutions replay (unsolved allowed: random nets)",
+      all(y is None or bg.replay(b, n, y) for b, y in zip(boards, sm)))
+try:
+    big.solve_batch(boards, 8, caps, W2=16, switch=0.4)
+    check("net: smean refuses a width schedule", False)
+except ValueError:
+    check("net: smean refuses a width schedule", True)
 print("all passed" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

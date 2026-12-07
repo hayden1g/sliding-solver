@@ -306,6 +306,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=os.path.join(ROOT, "train/models/v0.pt"))
     ap.add_argument("--keep-all", action="store_true", help="also save a checkpoint per eval: <out>_step<N>.pt")
+    ap.add_argument("--label-weight", type=float, default=1.0,
+                    help="weight of the exact/upper-bound label loss; 0 trains only on the other losses (e.g. a teacher)")
     ap.add_argument("--teacher", default=None, help="distill from DeepCubeA's net: dca:FORKDIR")
     ap.add_argument("--teacher-sizes", default="6,7", help="board sizes that get the teacher loss (fork has 4-7)")
     ap.add_argument("--teacher-weight", type=float, default=1.0)
@@ -391,7 +393,7 @@ def main():
         l = F.huber_loss(diff, torch.zeros_like(diff), reduction="none", delta=2.0)
         if s.kind == "upper":
             l = torch.where(diff > 0, l, s.under * l)
-        loss = l.mean()
+        loss = args.label_weight * l.mean()
         lc = None
         if ema is not None and s.kind == "upper" and step > args.cons_start:
             k = max(1, int(args.bs * args.cons_frac))

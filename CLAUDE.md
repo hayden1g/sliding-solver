@@ -648,3 +648,83 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    roughly halved) but agrees less with the teacher on which child is best (6x6 top1 0.76 -> 0.69, 7x7 0.71 -> 0.64), and
    its 7x7 start predictions end far above the labels (510.9 vs 288.8). DeepCubeA's values sit well above our upper-bound
    labels, so the two losses pull against each other and the net matches neither in ordering. One seed only.
+   v8 order distillation: with labels vs ordering only (Dec 6 2026; one seed each; dev boards only; code at 918560e;
+   files `train/models/v8*`, `train/models/v{6,7}_eval_teacher2.json`, `train/data/dev14_*`; runners `train/data/v8_train.sh`,
+   `v8ab_train.sh`, `dev14_run.sh`, `v8_report.py`, local). `train.py --teacher-mode order` (`--teacher-frac` 0.25,
+   `--teacher-tau` 1): for a quarter of each teacher-size batch, all distinct positions two moves away are scored by both
+   nets, and every pair the teacher orders by > 0.5 gets softplus((h_better - h_worse) / tau). This is scale-free, so it
+   does not copy DeepCubeA's inflated values. New eval metric grand_pairs = share of those pairs ordered as the teacher does
+   (first 500 validation positions). `--label-weight` (default 1) scales the exact/upper-bound label loss.
+   Stopped run: v8 = the exact v6 command plus `--teacher dca:FORK --teacher-mode order`, 100k steps, took ~150 s per
+   2000 steps (v6 ~41, v7 ~63), projecting ~127 min, over the 2-hour limit, so it was stopped at step 8k (its v8.pt is
+   that partial save). Replaced by two 30k-step runs. The LR schedule is a cosine over `--steps`, so a 30k run is fully
+   annealed at 30k and its evals differ from the stopped 100k run's at the same steps; A vs v6 therefore also compares
+   30k vs 100k steps of training.
+   v8a (A) = the exact v6 command (seed 0, `--keep-all`) plus `--teacher dca:FORK --teacher-mode order --steps 30000`:
+   38.4 min (~152 s per 2000 steps). v8b (B, ordering only) = `--upper` with only the v6 command's 6x6/7x7 files
+   (path_dca_6x6/7x7@0.5, path_op2_6x6/7x7@0.3, path_op3_6x6/7x7@0.5), no `--exact`, `--label-weight 0`, same teacher
+   flags, 30k steps, seed 0: 81.5 min (~320 s per 2000 steps: every batch is a teacher-size batch). B's values have no
+   anchor and drift upward (dca_6x6 / dca_7x7 teacher_bias +65 / +76 at 2k, +220 / +310 at 30k), so B is searched only at
+   blend 0, where the layered beam uses only the ordering. v6 / v7 baselines = v8's data arguments plus `--teacher`,
+   `--eval-only` (v6 reproduces its earlier teacher metrics).
+   Agreement with the teacher on dca_6x6 / dca_7x7 validation positions, grand_pairs / child_pairs / child_top1:
+   | Run, step | dca_6x6 | dca_7x7 |
+   |---|---|---|
+   | v6 (100k) | 0.810 / 0.830 / 0.762 | 0.794 / 0.790 / 0.708 |
+   | v7 (100k) | 0.711 / 0.741 / 0.690 | 0.648 / 0.683 / 0.643 |
+   | v8 stopped 2k / 4k / 6k / 8k | 0.823 0.824 0.816 0.813 / 0.840 0.849 0.843 0.834 / 0.786 0.794 0.788 0.779 | 0.834 0.842 0.822 0.807 / 0.829 0.830 0.810 0.798 / 0.758 0.757 0.744 0.728 |
+   | A 2k | 0.823 / 0.844 / 0.800 | 0.834 / 0.826 / 0.765 |
+   | A 4k | 0.824 / 0.846 / 0.808 | 0.822 / 0.818 / 0.758 |
+   | A 6k | 0.826 / 0.848 / 0.788 | 0.810 / 0.806 / 0.735 |
+   | A 8k | 0.822 / 0.840 / 0.779 | 0.801 / 0.798 / 0.736 |
+   | A 10k | 0.819 / 0.836 / 0.778 | 0.810 / 0.810 / 0.730 |
+   | A 12k / 14k / 16k / 18k | 0.819 0.821 0.821 0.826 / 0.832 0.832 0.839 0.836 / 0.764 0.765 0.772 0.767 | 0.790 0.795 0.810 0.803 / 0.788 0.789 0.800 0.798 / 0.708 0.714 0.731 0.725 |
+   | A 20k / 22k / 24k / 26k / 28k | 0.824 0.826 0.826 0.828 0.827 / 0.835 0.838 0.836 0.837 0.837 / 0.768 0.769 0.769 0.766 0.767 | 0.802 0.797 0.803 0.800 0.799 / 0.794 0.791 0.795 0.793 0.795 / 0.725 0.726 0.729 0.733 0.733 |
+   | A 30k | 0.827 / 0.836 / 0.765 | 0.799 / 0.795 / 0.734 |
+   | B 2k | 0.896 / 0.919 / 0.880 | 0.895 / 0.900 / 0.870 |
+   | B 4k | 0.911 / 0.929 / 0.911 | 0.906 / 0.913 / 0.883 |
+   | B 6k / 8k / 10k | 0.910 0.911 0.916 / 0.932 0.931 0.933 / 0.920 0.908 0.915 | 0.910 0.911 0.914 / 0.915 0.918 0.917 / 0.891 0.894 0.890 |
+   | B 12k / 14k / 16k / 18k | 0.917 0.918 0.923 0.923 / 0.937 0.937 0.938 0.939 / 0.916 0.916 0.917 0.927 | 0.917 0.915 0.918 0.917 / 0.920 0.919 0.925 0.924 / 0.896 0.898 0.908 0.900 |
+   | B 20k / 22k / 24k / 26k / 28k | 0.923 0.924 0.924 0.925 0.925 / 0.940 0.938 0.937 0.937 0.938 / 0.919 0.923 0.919 0.928 0.930 | 0.918 0.921 0.918 0.919 0.919 / 0.923 0.924 0.924 0.923 0.925 / 0.904 0.905 0.906 0.902 0.905 |
+   | B 30k | 0.925 / 0.938 / 0.930 | 0.918 / 0.923 / 0.903 |
+   teacher_loss (mean over each 2000-step window): A 0.462 (first) -> 0.411 (last), flat at 0.40-0.44 throughout; B 0.308 -> 0.117.
+   End of training, other metrics. Upper files: start pred (label); over_label; teacher_bias:
+   | Metric | A (v8a) | B (v8b) | v6 | v7 |
+   |---|---|---|---|---|
+   | dca_6x6 | 174.5 (174.4); 0.55; -10.25 | 623.9; 0.99; +219.48 | 173.7; 0.54; -10.12 | 184.6; 0.81; -4.23 |
+   | op2_6x6 | 143.3 (147.3); 0.14; -9.96 | 496.0; 0.99; +184.61 | 142.1; 0.12; -10.22 | 148.2; 0.51; -4.94 |
+   | op3_6x6 | 149.3 (149.3); 0.28; -8.90 | 509.3; 0.99; +197.51 | 149.0; 0.28; -8.93 | 154.4; 0.64; -4.55 |
+   | dca_7x7 | 287.3 (288.8); 0.62; -51.85 | 1019.0; 0.99; +309.60 | 287.4; 0.61; -52.18 | 510.9; 0.87; -31.35 |
+   | op2_7x7 | 203.5 (209.8); 0.27; -40.48 | 692.6; 0.99; +247.25 | 204.3; 0.27; -40.13 | 287.7; 0.62; -25.05 |
+   | op3_7x7 | 235.2 (236.9); 0.32; -45.15 | 803.8; 0.99; +291.13 | 236.1; 0.31; -45.59 | 366.3; 0.67; -27.86 |
+   | grand_pairs op2 / op3, 6x6 | 0.788 / 0.816 | 0.907 / 0.931 | 0.780 / 0.797 | 0.695 / 0.701 |
+   | grand_pairs op2 / op3, 7x7 | 0.771 / 0.764 | 0.901 / 0.905 | 0.747 / 0.755 | 0.667 / 0.673 |
+   | 4x4 MAE / within1 | 0.852 / 68% | (not trained) | 0.863 / 68% | 0.833 / 68% |
+   | dca_8x8 (425.1); op_8x8 (286.5); op2_8x8 (324.9) | 441.2, 0.69; 266.4, 0.21; 318.6, 0.25 | (not trained) | 436.5, 0.72; 267.7, 0.23; 319.8, 0.28 | 437.4, 0.73; 265.7, 0.25; 317.3, 0.29 |
+   | Korf-50 (report-only) MAE / bias | 3.13 / -2.67 | 238.22 / +238.22 | 3.05 / -2.50 | 3.03 / -2.57 |
+   Search, single nets, `--amp --W 1000`, default retry (v6 = dev11, v3 = dev9 / dev11 7x7 / dev8, v7 = dev12, DeepCubeA's net
+   in our beam = xs W=1000 `--blend 0`); 0 retried in every run; all solutions replayed (`v8_report.py` via `compare.py`):
+   | Set | A blend 0.05 | A blend 0 | B blend 0 | v6 | v3 | v7 blend 0.05 | DCA net in beam |
+   |---|---|---|---|---|---|---|---|
+   | dev_6x6 (30) | 30/30, 1.3592, 1.07 | 30/30, 1.3616, 1.08 | 30/30, 1.3289, 1.07 | 30/30, 1.3699, 1.06 | 30/30, 1.3758, 1.07 | 30/30, 1.3924, 1.09 | 30/30, 1.3045, 1.15 |
+   | dev_7x7 (30) | 30/30, 1.4050, 2.24 | 30/30, 1.4267, 2.27 | 30/30, 1.3649, 2.15 | 30/30, 1.4050, 2.19 | 30/30, 1.4132, 2.23 | 30/30, 1.5165, 2.45 | 30/30, 1.3450, 2.31 |
+   | dev_8x8 (20) | 20/20, 1.5082, 4.67 | | | 20/20, 1.4891, 4.55 | 20/20, 1.4717, 4.51 | 20/20, 1.4933, 4.61 | |
+   | dev2_8x8 (40) | 40/40, 1.5124, 3.91 | | | 40/40, 1.4632, 3.77 | 40/40, 1.4559, 3.72 | 40/40, 1.4836, 3.79 | |
+   | 8x8 combined (60) | 60/60, 1.5110 | | | 60/60, 1.4718 | 60/60, 1.4612 | 60/60, 1.4869 | |
+   (solved, moves/MD, s/board.) Shorter / equal / longer:
+   | Set | A b0.05 vs v6 | A b0 vs v6 | B vs v6 | B vs DCA net in beam | B vs A b0.05 |
+   |---|---|---|---|---|---|
+   | dev_6x6 | 14 / 6 / 10 (-0.78%) | 15 / 4 / 11 (-0.61%) | 27 / 0 / 3 (-2.99%) | 1 / 4 / 25 (+1.87%) | 23 / 7 / 0 (-2.23%) |
+   | dev_7x7 | 15 / 3 / 12 (+0.00%) | 8 / 2 / 20 (+1.54%) | 22 / 3 / 5 (-2.85%) | 5 / 2 / 23 (+1.48%) | 25 / 2 / 3 (-2.85%) |
+   | 8x8 combined | 15 / 2 / 43 (+2.66%) | | | | |
+   (A blend 0.05 at dev_7x7 sums to the same 9194 moves as v6, with different per-board lengths, checked.) Mean moves, 60
+   8x8 boards: A 496.37, v7 488.43, v6 483.50, v3 480.00. v6 vs DCA net in beam: +5.01% (6x6), +4.45% (7x7).
+   Takeaway: ordering-only training (B) gives the first clear search gain over v6 at 6x6/7x7: -2.99% (27 / 0 / 3) and
+   -2.85% (22 / 3 / 5) on 30 dev boards each, closing 63% / 67% of the gap to DeepCubeA's net in our beam (+5.01% -> +1.87% at
+   6x6, +4.45% -> +1.48% at 7x7). B agrees with the teacher far more than any net trained with labels (grand_pairs
+   0.925 / 0.918 vs v6 0.810 / 0.794; child_top1 0.930 / 0.903 vs 0.762 / 0.708) but its values have no scale (start
+   predictions 3.5x the labels, Korf-50 mean 339 vs 100.78), so it only works where the beam uses ordering alone (blend 0,
+   no width schedule), and it covers only 6x6/7x7. With the labels in the loss (A), agreement ends barely above v6
+   (grand_pairs +0.017 / +0.005; teacher_loss flat at ~0.41 vs B's 0.12) and search is unchanged at 6x6/7x7 (-0.78% /
+   +0.00%, blend 0.05) and worse at 8x8 (+2.66%), where the 30k-vs-100k training length is a confound. The stopped
+   100k-step v8 showed the same pattern as A over its first 8k steps. One seed each.

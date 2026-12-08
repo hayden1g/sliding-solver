@@ -841,3 +841,14 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    rank_pairs.py, with regression tests in `train/test_review2.py`; none changes a recorded result. smean now centers each
    member per board before scaling (a constant member no longer swamps the others in float32): same orderings, checked by
    re-running the 6-net mixed ensemble on dev_6x6 (identical solutions on 30/30 boards to the dev17 run).
+   Head-to-head (report-only), 6-net mixed ensemble (v9, v9s1, v9s2, v3, v3s1, v3s2 `--agg smean --amp --blend 0 --W 1000`, default
+   retry; code at d0d1069, centered smean), first 50 boards of the DeepCubeA test split; files `train/data/h2h_mix6_*`, runner
+   `h2h_mix6_run.sh` (local). All solved, 0 retried; all solutions replayed by `compare.py`. v9 ens / v3 ens = the h2h rows above.
+   | Size | mixed: mean, moves/MD, s/board | DeepCubeA mean, moves/MD | vs DeepCubeA sh / eq / lo | vs v9 ens (mean) | vs v3 ens (mean) |
+   |---|---|---|---|---|---|
+   | 6x6 | 181.28, 1.3228, 4.37 | 177.84, 1.2977 | 1 / 6 / 43 (+1.93%) | 15 / 28 / 7 (-0.29%; 181.80) | 40 / 9 / 1 (-2.47%; 185.88) |
+   | 7x7 | 293.68, 1.3398, 10.73 | 285.28, 1.3015 | 1 / 1 / 48 (+2.94%) | 22 / 12 / 16 (-0.61%; 295.48) | 33 / 6 / 11 (-1.45%; 298.00) |
+   | 8x8 | 455.04, 1.3688, 19.74 | 430.00, 1.2935 | 0 / 0 / 50 (+5.82%) | 46 / 1 / 3 (-3.03%; 469.24) | 35 / 2 / 13 (-1.46%; 461.80) |
+   Gap to DeepCubeA on its test split, mixed / v9 ens / v3 ens: 6x6 +1.9% / +2.2% / +4.5%, 7x7 +2.9% / +3.6% / +4.5%, 8x8
+   +5.8% / +9.1% / +7.4%. The test split agrees with dev: the mixed ensemble is shorter than both 3-net ensembles at every size,
+   most at 8x8 (-1.5% vs v3 ens, -3.0% vs v9 ens), at ~1.9x their time per board.

@@ -915,6 +915,6 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    32) and beats it at 10x10 (-2.66%, 8 / 0 / 2, only 10 boards) at 1/6 of its time per board, and is 2.4% shorter than a single
    v9 at 8x8. It agrees with the ensemble more than v9 does on every 8x8/10x10 file (e.g. 10x10 grand_pairs 0.861 vs 0.824).
    At 6x6/7x7, where both learn from DeepCubeA, v10 is slightly behind v9 (+0.55% / +0.31%, about the size of the v9 seed spread
-   of 0.2% / 0.45%) and agrees slightly less with DeepCubeA (grand_pairs -0.006 to -0.015 on every file), perhaps because part of
+   of 0.2% / 0.45%) and agrees slightly less with DeepCubeA (grand_pairs -0.004 to -0.015 on every file), perhaps because part of
    each batch now goes to 8x8/10x10. One seed only; the 8x8/10x10 teacher sees 61 positions per batch vs 256 at the DeepCubeA
    sizes.

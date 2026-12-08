@@ -833,7 +833,7 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    higher cost: v9 ens W=4000 1.3114 / 1.3350 on dev_6x6 / dev_7x7 (10.3 / 24.5 s/board); v3 ens W=4000 1.3603 on the 60 8x8 boards
    (~36 s/board).
    Takeaway: unlike three v9 seeds (0.3-1.2% over a single seed), mixing the two families helps: the 6-net ensemble is shorter
-   than both 3-net ensembles at every size, by 1.0-2.0% at 7x7-10x10 against the better of the two (v3 ens at 8x8, v9 ens at
-   7x7 and 10x10) and 0.4% at 6x6 (vs v9 ens), at ~1.9x their time per board. The ordering-only and label-trained nets seem to make
+   than both 3-net ensembles at every size, by 1.0-2.0% at 7x7-10x10 against the better of the two (v3 ens at 7x7 and 8x8, v9 ens at
+   10x10) and 0.4% at 6x6 (vs v9 ens), at ~1.9x their time per board. The ordering-only and label-trained nets seem to make
    different errors, which three seeds of one family do not. At 6x6/7x7 it is close to the v9 ensemble at W=4000 for about
    half the time per board.

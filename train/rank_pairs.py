@@ -5,6 +5,9 @@ into its path), although DeepCubeA's solutions are 4-7% shorter than ours. This 
 exactly that decision: on a DeepCubeA board, at depth t, DeepCubeA's position s_t should score better than the
 best-scoring positions in our beam's layer t (which lead, on average, to longer solutions).
 
+Any better solver's solutions work as the positives: DeepCubeA's sheet, or our own beam at a much larger width (then use
+--exclude-every 0 for fresh training boards, and the narrow beam's settings for --W / --blend).
+
   python train/rank_pairs.py BOARDS DCA.csv OUT.npz --model a.pt[,b.pt,...] [--agg mean] [--W 1000] [--top 4]
                              [--blend 0.05] [--amp] [--K 12] [--exclude-every 20] [--limit N]
 
@@ -50,7 +53,8 @@ def main():
     B = read_boards(a.boards)
     n = int(round(len(B[0]) ** 0.5))
     N = n * n
-    rows = [r for r in csv.DictReader(open(a.dca)) if int(r["id"]) % a.exclude_every != 0]
+    rows = [r for r in csv.DictReader(open(a.dca)) if (a.exclude_every <= 0 or int(r["id"]) % a.exclude_every != 0)
+            and r.get("valid", "1") == "1" and r.get("solution")]  # beam_gpu output: skip unsolved boards
     if a.limit:
         rows = rows[:a.limit]
     nets = [load_model(m, dev) for m in a.model.split(",")]
@@ -99,7 +103,7 @@ def main():
                         valid=np.array(P_val, bool), board=np.array(P_board, np.int32),
                         depth=np.array(P_depth, np.int32), n=np.int32(n))
     print(f"{n}x{n}: {len(rows)} boards -> {len(P_pos):,} depth records x top {a.top} -> {a.out}; "
-          f"DeepCubeA's position already scores better than our layer's best at {100 * better / max(1, total):.1f}% of depths")
+          f"the better solution's position already scores better than our layer's best at {100 * better / max(1, total):.1f}% of depths")
 
 
 if __name__ == "__main__":

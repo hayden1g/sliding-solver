@@ -852,3 +852,69 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Gap to DeepCubeA on its test split, mixed / v9 ens / v3 ens: 6x6 +1.9% / +2.2% / +4.5%, 7x7 +2.9% / +3.6% / +4.5%, 8x8
    +5.8% / +9.1% / +7.4%. The test split agrees with dev: the mixed ensemble is shorter than both 3-net ensembles at every size,
    most at 8x8 (-1.5% vs v3 ens, -3.0% vs v9 ens), at ~1.9x their time per board.
+   v10: one student, DeepCubeA + ensemble teachers (Dec 7 2026; one seed; dev boards only; code at 3a5f95a; files
+   `train/models/v10*`, `train/models/v10_stopped/`, `train/models/v9_eval_v10teachers.json`, `train/data/dev18_*`; runner
+   `train/data/dev18_run.sh`, report `dev18_report.py`, local). `train.py --teacher-ens a.pt,b.pt,... --teacher-ens-sizes`
+   (c5421e1): our own nets as an order-mode teacher for sizes DeepCubeA has no model for. Per scoring call each member is
+   centered and divided by its std, the members are averaged (as `beam_gpu --agg smean`), and the mean is multiplied by the
+   std of Manhattan distance over the same call. Scale bug, found before any run: without that last factor the output is in
+   z-units, where two-move neighbours differ by ~0.01-0.03, so on real batches 0 of ~12-13k valid pairs at 8x8/10x10 cleared
+   the order loss's 0.5 gap and the teacher loss was identically 0. With it 71-78% clear the gap (one v3 net alone 84-91%,
+   DeepCubeA at 7x7 83%); the ensemble's spread is then ~0.6-0.8x a v3 net's, so gap and tau are ~0.6-0.9 moves. Regression
+   test in `train/test_review2.py`. `--teacher-ens-frac` (3a5f95a): fraction of each batch scored for the ensemble-taught
+   sizes (default `--teacher-frac`).
+   v10 = v9's recipe (`--label-weight 0 --teacher-mode order`, `--teacher dca:FORK --teacher-sizes 4,5,6,7`, exact4 at
+   exact-share 0.15, v9's 5x5-7x7 upper files) plus `path_dca_8x8@0.5 path_op_8x8@0.3 path_op2_8x8@0.3 path_10x10@0.2`
+   (positions only; label weight 0) and `--teacher-ens` v9, v9s1, v9s2, v3, v3s1, v3s2 for sizes 8, 10; 30k steps, seed 0.
+   Stopped first run (same command, no `--teacher-ens-frac`, so 256 positions per 8x8/10x10 batch): 1230 s for the first
+   2000 steps (incl. startup), 1132 s for the second (v9 ~260 s), projecting ~4.7 h; stopped at step 4k (files moved to
+   `train/models/v10_stopped/`). Rerun from scratch with `--teacher-ens-frac 0.06` (61 positions per 8x8/10x10 batch;
+   DeepCubeA sizes keep 0.25): 103.7 min, 397-458 s per 2000 steps; teacher_loss 0.335 (first window) -> 0.203 (last).
+   End of training, grand_pairs / child_pairs / child_top1 vs each size's teacher (DeepCubeA at 4x4-7x7, the 6-net ensemble at
+   8x8/10x10). v9 = `--eval-only v9.pt` with v10's data and teachers (reproduces v9's logged last eval on the seven files it
+   logged); v9 is one of the six ensemble members, which flatters its 8x8/10x10 numbers:
+   | File | v10 | v9 |
+   |---|---|---|
+   | exact 4x4 | 0.918 / 0.937 / 0.896 | 0.925 / 0.938 / 0.899 |
+   | dca_5x5 | 0.889 / 0.917 / 0.916 | 0.893 / 0.926 / 0.934 |
+   | dca_6x6 | 0.918 / 0.932 / 0.917 | 0.924 / 0.940 / 0.923 |
+   | dca_7x7 | 0.911 / 0.918 / 0.901 | 0.923 / 0.929 / 0.921 |
+   | op2_6x6 | 0.901 / 0.921 / 0.909 | 0.913 / 0.929 / 0.908 |
+   | op2_7x7 | 0.892 / 0.910 / 0.889 | 0.907 / 0.923 / 0.903 |
+   | op3_6x6 | 0.916 / 0.928 / 0.911 | 0.929 / 0.936 / 0.910 |
+   | op3_7x7 | 0.893 / 0.914 / 0.894 | 0.906 / 0.922 / 0.905 |
+   | dca_8x8 (ensemble) | 0.952 / 0.964 / 0.877 | 0.931 / 0.945 / 0.846 |
+   | op_8x8 (ensemble) | 0.919 / 0.886 / 0.769 | 0.900 / 0.826 / 0.710 |
+   | op2_8x8 (ensemble) | 0.931 / 0.954 / 0.868 | 0.898 / 0.922 / 0.834 |
+   | 10x10 (ensemble) | 0.861 / 0.866 / 0.722 | 0.824 / 0.827 / 0.685 |
+   Values have no scale, as with v8b/v9: start pred 433.2 (dca_6x6, label 174.4), 685.1 (dca_7x7), 995.7 (dca_8x8), 1838.8
+   (10x10); Korf-50 mean 237.9.
+   Search, single net, `--amp --blend 0 --W 1000`, default retry (v9 single / v9 ens = dev16, mixed 6-net ensemble = dev17,
+   both `--agg smean --blend 0`); all boards solved in every run; all solutions replayed (`dev18_report.py` via `compare.py`).
+   moves/MD, retried, s/board:
+   | Set | v10 | v9 | v9 ens | mixed 6-net ens |
+   |---|---|---|---|---|
+   | dev_6x6 (30) | 1.3343, 0, 1.02 | 1.3270, 0, 1.03 | 1.3206, 0, 2.67 | 1.3158, 0, 4.76 |
+   | dev_7x7 (30) | 1.3674, 0, 2.13 | 1.3631, 0, 2.13 | 1.3588, 0, 6.15 | 1.3389, 0, 11.27 |
+   | dev_8x8 (20) | 1.3888, 0, 4.20 | 1.4268, 1, 6.12 | 1.4122, 0, 12.74 | 1.3879, 0, 23.78 |
+   | dev2_8x8 (40) | 1.3809, 0, 3.46 | 1.4126, 0, 3.54 | 1.4032, 0, 10.64 | 1.3768, 0, 20.02 |
+   | 8x8 combined (60) | 1.3836, 0, 3.71 | 1.4174, 1, 4.40 | 1.4062, 0, 11.34 | 1.3805, 0, 21.27 |
+   | dev_10x10 (10) | 1.4016, 0, 13.23 | | 1.4686, 0, 41.48 | 1.4399, 0, 78.34 |
+   v10 vs each, shorter / equal / longer (change in summed moves):
+   | Set | vs v9 | vs v9 ens | vs mixed 6-net ens |
+   |---|---|---|---|
+   | dev_6x6 | 4 / 16 / 10 (+0.55%) | 1 / 13 / 16 (+1.03%) | 1 / 9 / 20 (+1.41%) |
+   | dev_7x7 | 13 / 2 / 15 (+0.31%) | 11 / 3 / 16 (+0.63%) | 5 / 2 / 23 (+2.12%) |
+   | dev_8x8 | 16 / 0 / 4 (-2.66%) | 12 / 0 / 8 (-1.66%) | 10 / 1 / 9 (+0.07%) |
+   | dev2_8x8 | 28 / 3 / 9 (-2.24%) | 30 / 1 / 9 (-1.59%) | 15 / 2 / 23 (+0.30%) |
+   | 8x8 combined | 44 / 3 / 13 (-2.38%) | 42 / 1 / 17 (-1.61%) | 25 / 3 / 32 (+0.22%) |
+   | dev_10x10 | | 9 / 0 / 1 (-4.56%) | 8 / 0 / 2 (-2.66%) |
+   Mean moves, 60 8x8 boards: v10 454.50, mixed 453.50, v9 ens 461.93, v9 465.60; dev_10x10: v10 900.4, mixed 925.0, v9 ens 943.4
+   (v3 ens 1.4807, baseline W=10000 1.5744).
+   Takeaway: one student distilled from the 6-net ensemble's ordering matches that ensemble at 8x8 (+0.22% on 60 boards, 25 / 3 /
+   32) and beats it at 10x10 (-2.66%, 8 / 0 / 2, only 10 boards) at 1/6 of its time per board, and is 2.4% shorter than a single
+   v9 at 8x8. It agrees with the ensemble more than v9 does on every 8x8/10x10 file (e.g. 10x10 grand_pairs 0.861 vs 0.824).
+   At 6x6/7x7, where both learn from DeepCubeA, v10 is slightly behind v9 (+0.55% / +0.31%, about the size of the v9 seed spread
+   of 0.2% / 0.45%) and agrees slightly less with DeepCubeA (grand_pairs -0.006 to -0.015 on every file), perhaps because part of
+   each batch now goes to 8x8/10x10. One seed only; the 8x8/10x10 teacher sees 61 positions per batch vs 256 at the DeepCubeA
+   sizes.

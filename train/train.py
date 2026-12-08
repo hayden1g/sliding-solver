@@ -345,6 +345,9 @@ def main():
     ap.add_argument("--teacher-sizes", default="6,7", help="board sizes that get the teacher loss (fork has 4-7)")
     ap.add_argument("--teacher-ens", default=None, help="ensemble teacher from our checkpoints: a.pt,b.pt,... (order mode)")
     ap.add_argument("--teacher-ens-sizes", default="8", help="board sizes taught by --teacher-ens")
+    ap.add_argument("--teacher-ens-frac", type=float, default=None,
+                    help="order mode: fraction of a batch scored for the ensemble-taught sizes (default: --teacher-frac); "
+                         "the ensemble scores every two-move neighbour with each member, so this sets most of its cost")
     ap.add_argument("--teacher-weight", type=float, default=1.0)
     ap.add_argument("--teacher-offpath", type=float, default=0.5, help="probability of a random neighbour instead")
     ap.add_argument("--teacher-mode", default="value", choices=["value", "order"],
@@ -375,6 +378,7 @@ def main():
               [Source(q, "upper", device, under=w) for q, w in map(split_w, args.upper)]
     rank = [RankSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0), args.rank)]
     teachers = {}
+    ens_sizes = set()
     if args.teacher_ens:
         if args.teacher_mode != "order":
             sys.exit("--teacher-ens needs --teacher-mode order (its values have no scale)")
@@ -384,7 +388,9 @@ def main():
             q.requires_grad_(False)
         for tn in sorted({int(x) for x in args.teacher_ens_sizes.split(",") if x}):
             teachers[tn] = ens
-        print(f"ensemble teacher: {len(ens.nets)} nets for sizes {sorted(teachers)}")
+            ens_sizes.add(tn)
+        print(f"ensemble teacher: {len(ens.nets)} nets for sizes {sorted(teachers)}"
+              + (f", batch fraction {args.teacher_ens_frac}" if args.teacher_ens_frac is not None else ""))
     if args.teacher:
         kind, fork = args.teacher.split(":", 1)
         if kind != "dca":
@@ -459,7 +465,8 @@ def main():
             loss = loss + args.cons_weight * lc
         lt = None
         if teachers and s.n in teachers and args.teacher_mode == "order":
-            k = int(len(cells) * args.teacher_frac)
+            frac = args.teacher_ens_frac if (args.teacher_ens_frac is not None and s.n in ens_sizes) else args.teacher_frac
+            k = int(len(cells) * frac)
         if teachers and s.n in teachers and args.teacher_mode == "order" and k > 0:
             gc, gok = two_step(cells[:k], s.n)
             with torch.no_grad():

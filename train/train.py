@@ -22,7 +22,9 @@ should get a better beam score than the positions our beam liked best at that de
 score = h + blend * (sum of squared tile distances) as in beam_gpu, the loss is
     w * mean over valid negatives of softplus(score(pos) - score(neg) + margin)
 (--rank-margin, --rank-blend). With probability --rank-share a step adds one ranking batch of --bs // 4 records.
-Records of boards with id % 10 == 1 are held out for validation (rank accuracy).
+Records of boards with id % 10 == 1 are held out for validation (rank accuracy). Caveat: those boards' DeepCubeA paths
+are in the label-training split of path_dca_* (which holds out id % 20 == 0, the rank_check boards that rank_pairs.py
+skips), so rank accuracy measures new comparisons on positions the label loss has seen.
 Teacher (--teacher dca:FORKDIR, sizes --teacher-sizes): distillation from DeepCubeA's network (dph's fork; 4x4-7x7).
 On every batch of a teacher size, the positions -- each swapped for a random legal neighbour with probability
 --teacher-offpath, the siblings a beam compares -- get the teacher's cost-to-go as a target (Huber, weight
@@ -144,6 +146,8 @@ class RankSource:
         self.pos, self.neg, self.valid = to(z["pos"][~va]), to(z["neg"][~va]), to(z["valid"][~va])
         k = np.nonzero(va)[0][:20000]
         self.vpos, self.vneg, self.vvalid = to(z["pos"][k]), to(z["neg"][k]), to(z["valid"][k])
+        if z["neg"].ndim != 3 or len(self.pos) == 0:
+            sys.exit(f"rank file {path}: no training records (empty file, or every record is a validation board)")
         print(f"rank  {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.pos):,} records x top {self.neg.shape[1]}, "
               f"val {len(k):,}, weight {w}")
 
@@ -170,7 +174,8 @@ def bellman_target(target_net, cells, n):
     goal = manhattan_t(ch.view(B * 4, -1), n).view(B, 4) == 0
     h = torch.where(goal, torch.zeros_like(h), h)
     h = torch.where(ok, h, torch.full_like(h, float("inf")))
-    return 1 + h.min(1).values
+    t = 1 + h.min(1).values
+    return torch.where(manhattan_t(cells, n) == 0, torch.zeros_like(t), t)  # the solved position itself is 0
 
 
 @torch.no_grad()
@@ -201,7 +206,7 @@ def teacher_agreement(net, teacher, cells, n):
             agree += float((((hn[:, i] - hn[:, j]) * (ht[:, i] - ht[:, j])) > 0)[v].sum())
             tot += float(v.sum())
     return {"teacher_mae": float((p - t).abs().mean()), "teacher_bias": float((p - t).mean()),
-            "child_top1": float(top1), "child_pairs": agree / max(1.0, tot)}
+            "child_top1": float(top1), "child_pairs": agree / tot if tot else float("nan")}
 
 
 def two_step(cells, n):
@@ -221,7 +226,7 @@ def order_pairs_loss(h, t, ok, tau=1.0, gap=0.5):
     dh = h[:, :, None] - h[:, None, :]
     v = (dt < -gap) & ok[:, :, None] & ok[:, None, :]
     if not v.any():
-        return h.sum() * 0, 1.0
+        return h.sum() * 0, float("nan")  # nothing to compare: no loss, and no agreement to report
     return F.softplus(dh[v] / tau).mean(), float((dh[v] < 0).float().mean())
 
 
@@ -252,6 +257,10 @@ def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=No
             m[tag] = {"mae": float(np.abs(p - y).mean()), "bias": float((p - y).mean()),
                       "within1": float((np.abs(p - y) <= 1).mean()), "over": float((p > y + 0.5).mean()),
                       "mae_mdlc": float(np.abs(s.val_mdlc - y[:k]).mean()), "mae_net_same": float(np.abs(p[:k] - y[:k]).mean())}
+            if teachers and s.n in teachers:
+                c = torch.from_numpy(v["cells"][:min(len(y), 2000)]).to(device)
+                m[tag].update(teacher_agreement(net, teachers[s.n], c, s.n))
+                m[tag]["grand_pairs"] = grand_agreement(net, teachers[s.n], c[:500], s.n)
         else:
             ps = predict(net, s.val_start_cells, s.n, device)
             m[tag] = {"start_mean_pred": float(ps.mean()), "start_mean_label": float(s.val_start_label.mean()),
@@ -395,8 +404,8 @@ def main():
             l = torch.where(diff > 0, l, s.under * l)
         loss = args.label_weight * l.mean()
         lc = None
-        if ema is not None and s.kind == "upper" and step > args.cons_start:
-            k = max(1, int(args.bs * args.cons_frac))
+        if ema is not None and s.kind == "upper" and step > args.cons_start and int(args.bs * args.cons_frac) > 0:
+            k = int(args.bs * args.cons_frac)
             cs, ub = cells[:k], y[:k]
             off = torch.rand(k, device=device, generator=gen) < args.cons_offpath
             if off.any():  # swap in a random legal neighbour: the siblings a beam compares
@@ -412,14 +421,15 @@ def main():
             loss = loss + args.cons_weight * lc
         lt = None
         if teachers and s.n in teachers and args.teacher_mode == "order":
-            k = max(1, int(len(cells) * args.teacher_frac))
+            k = int(len(cells) * args.teacher_frac)
+        if teachers and s.n in teachers and args.teacher_mode == "order" and k > 0:
             gc, gok = two_step(cells[:k], s.n)
             with torch.no_grad():
                 ht = teachers[s.n](gc.view(k * 16, -1), s.n)[0].float().view(k, 16)
             hn = net(gc.view(k * 16, -1), s.n)[0].float().view(k, 16)
             lt, _ = order_pairs_loss(hn, ht, gok, tau=args.teacher_tau)
             loss = loss + args.teacher_weight * lt
-        elif teachers and s.n in teachers:
+        elif teachers and s.n in teachers and args.teacher_mode == "value":
             cs = cells
             off = torch.rand(len(cs), device=device, generator=gen) < args.teacher_offpath
             if off.any():

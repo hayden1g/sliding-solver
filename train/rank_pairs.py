@@ -93,6 +93,8 @@ def main():
                 better += int((S.score(pos) < S.score(best)).sum())
             total += len(pos)
         print(f"  boards {s0}..{s0 + len(chunk) - 1}: {len(P_pos):,} pairs", flush=True)
+    if not P_pos:
+        sys.exit(f"no ranking records (boards: {len(rows)}); nothing written to {a.out}")
     np.savez_compressed(a.out, pos=np.array(P_pos, np.uint8), neg=np.array(P_neg, np.uint8),
                         valid=np.array(P_val, bool), board=np.array(P_board, np.int32),
                         depth=np.array(P_depth, np.int32), n=np.int32(n))

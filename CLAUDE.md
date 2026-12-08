@@ -837,3 +837,7 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    10x10) and 0.4% at 6x6 (vs v9 ens), at ~1.9x their time per board. The ordering-only and label-trained nets seem to make
    different errors, which three seeds of one family do not. At 6x6/7x7 it is close to the v9 ensemble at W=4000 for about
    half the time per board.
+   Second Codex review (Dec 7 2026): fixes in train.py, beam_gpu.py, xsearch.py, rank_check.py, endgame_check.py, onpolicy.py,
+   rank_pairs.py, with regression tests in `train/test_review2.py`; none changes a recorded result. smean now centers each
+   member per board before scaling (a constant member no longer swamps the others in float32): same orderings, checked by
+   re-running the 6-net mixed ensemble on dev_6x6 (identical solutions on 30/30 boards to the dev17 run).

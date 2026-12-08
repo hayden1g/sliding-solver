@@ -118,18 +118,25 @@ def cmd_report(a):
     meta = list(csv.DictReader(open(f"{a.prefix}_cut.csv")))
     print(f"{'cut':>4} {'run':>28} {'solved':>7} {'orig rem':>9} {'net':>7} {'re-solved':>9} {'saved':>7} {'shorter/eq/longer':>18}")
     for rf in a.resolved:
-        m = re.search(r"_cut(\d\d)", os.path.basename(rf))
+        m = re.search(r"_cut(\d+)", os.path.basename(rf))
         if not m:
             sys.exit(f"cannot find _cutXX in {rf}")
         tag = m.group(1)
         mm = {int(r["row"]): r for r in meta if r["cut"] == tag}
         res = {int(r["id"]): r for r in csv.DictReader(open(rf))}
+        cut_boards = read_boards(f"{a.prefix}_cut{tag}.txt")
+        n = int(round(len(cut_boards[0]) ** 0.5)) if cut_boards else 0
         o = p = q = 0.0
-        k = sh = eq = lo = 0
+        k = sh = eq = lo = bad = 0
         for row, r in res.items():
-            if r["valid"] != "1" or row not in mm:
+            if r.get("valid", "1") != "1" or row not in mm or r.get("solution") is None:
                 continue
-            orig, nl, new = int(mm[row]["orig_remaining"]), float(mm[row]["net_pred"]), int(r["moves"])
+            try:  # count a re-solve only if it actually solves its cut state
+                path_states(cut_boards[row], n, r["solution"])
+            except ValueError:
+                bad += 1
+                continue
+            orig, nl, new = int(mm[row]["orig_remaining"]), float(mm[row]["net_pred"]), len(r["solution"])
             k += 1
             o += orig
             p += nl
@@ -137,9 +144,12 @@ def cmd_report(a):
             sh += new < orig
             eq += new == orig
             lo += new > orig
+        if bad:
+            print(f"  {os.path.basename(rf)}: {bad} rows marked valid did not solve their cut state; not counted")
         if k:
+            saved = f"{100 * (o - q) / o:6.1f}%" if o else "    n/a"  # a cut at the goal has nothing to save
             print(f"{tag:>4} {os.path.basename(rf)[-28:]:>28} {k:>3}/{len(mm):<3} {o / k:9.1f} {p / k:7.1f} {q / k:9.1f} "
-                  f"{100 * (o - q) / o:6.1f}% {sh:>6}/{eq}/{lo}")
+                  f"{saved} {sh:>6}/{eq}/{lo}")
     print("saved = how much shorter the wider beam finishes the same cut state than our original solution did.\n"
           "Large savings at a cut -> the search lost the moves after it; near zero (with re-solved >> net) -> the\n"
           "net misjudged the state we had already reached.")

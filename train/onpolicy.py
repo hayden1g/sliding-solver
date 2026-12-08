@@ -48,19 +48,19 @@ def cmd_build(a):
     n = int(round(len(B[0]) ** 0.5))
     orig = {}
     for r in csv.DictReader(open(a.orig)):
-        if r.get("valid", "1") == "1" and r["solution"]:
+        if r.get("valid", "1") == "1" and r.get("solution") is not None:  # "" is valid for a solved board (replayed below)
             orig[int(r["id"])] = r["solution"]
     meta = list(csv.DictReader(open(f"{a.prefix}_cut.csv")))
     # resolved[(board, cut_index)] = shortest re-solved suffix from that cut state
     resolved = {}
     for rf in a.resolved:
-        m = re.search(r"_cut(\d\d)", os.path.basename(rf))
+        m = re.search(r"_cut(\d+)", os.path.basename(rf))
         if not m:
             sys.exit(f"cannot find _cutXX in {rf}")
         mm = {int(r["row"]): r for r in meta if r["cut"] == m.group(1)}
         for r in csv.DictReader(open(rf)):
-            if r.get("valid", "1") != "1" or not r.get("solution") or int(r["id"]) not in mm:
-                continue
+            if r.get("valid", "1") != "1" or r.get("solution") is None or int(r["id"]) not in mm:
+                continue  # an empty solution is kept: it is valid when the cut state is already solved (replayed below)
             row = mm[int(r["id"])]
             key = (int(row["board"]), int(row["cut_index"]))
             if key not in resolved or len(r["solution"]) < len(resolved[key]):
@@ -70,9 +70,12 @@ def cmd_build(a):
     for b, sol in sorted(orig.items()):
         S = path_states(B[b], n, sol)  # replays the original
         cands = [(len(sol), None)]
-        for (bb, c), suf in resolved.items():
+        for (bb, c), suf in list(resolved.items()):
             if bb == b:
-                path_states(S[c].tolist(), n, suf)  # replays the re-solve from the cut state
+                if suf == "" and S[c].tolist() != list(range(1, n * n)) + [0]:
+                    del resolved[(bb, c)]  # an empty re-solve of an unsolved cut state is no solution: drop it
+                    continue
+                path_states(S[c].tolist(), n, suf)  # replays the re-solve from the cut state (fails loudly)
                 cands.append((c + len(suf), c))
         best_len, best_c = min(cands, key=lambda x: (x[0], -1 if x[1] is None else x[1]))
         tot_orig += len(sol)
@@ -98,8 +101,10 @@ def cmd_build(a):
             w.writerow([i, len(s), manhattan(st, n), k, s])
     kinds = {k: sum(1 for r in rows if r[2] == k) for k in ("best", "abandoned", "resolve")}
     md = sum(manhattan(B[b], n) for b in orig)
-    print(f"{len(orig)} boards: original {tot_orig / len(orig):.1f} moves ({tot_orig / md:.4f} x MD), "
-          f"best {tot_best / len(orig):.1f} ({tot_best / md:.4f} x MD), improved on {improved}")
+    nb = max(1, len(orig))
+    ratio = (lambda x: f"{x / md:.4f} x MD") if md else (lambda x: "n/a x MD")
+    print(f"{len(orig)} boards: original {tot_orig / nb:.1f} moves ({ratio(tot_orig)}), "
+          f"best {tot_best / nb:.1f} ({ratio(tot_best)}), improved on {improved}")
     print(f"{len(rows)} paths -> {a.out}.txt/.csv: " + ", ".join(f"{v} {k}" for k, v in kinds.items()))
 
 

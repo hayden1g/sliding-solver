@@ -52,7 +52,7 @@ def main():
     nets = [load_model(m, dev) for m in a.model.split(",")]
     S = bg.Searcher(n, dev, nets, "net", a.K, amp=a.amp, blend=a.blend, agg=a.agg, chunk=a.chunk)
     S.record_cutoffs = True
-    surv_all, first_prune, ratio, per_bin = [], [], [], [[] for _ in range(10)]
+    surv_all, first_prune, ratio, per_bin, ties_all = [], [], [], [[] for _ in range(10)], []
     for s0 in range(0, len(rows), a.batch):
         chunk = rows[s0:s0 + a.batch]
         boards = [B[int(r["id"])] for r in chunk]
@@ -72,11 +72,12 @@ def main():
             c = cut[ts - 1, j]
             ok = np.isfinite(c)
             ts, sc, c = ts[ok], sc[ok], c[ok]
-            surv = sc <= c
+            surv = sc < c  # a tie at the cutoff is decided by state hash in the beam: counted as not kept, reported
+            ties_all.append(float((sc == c).mean()))
             surv_all.append(surv.mean())
             bad = np.nonzero(~surv)[0]
             first_prune.append(ts[bad[0]] / L if len(bad) else 1.0)
-            if sols[j] is not None:  # single attempt, no retry: unsolved within the 3*MD+50 cap
+            if sols[j] is not None and bg.replay(boards[j], n, sols[j]):  # single attempt, no retry; replayed
                 ratio.append(len(sols[j]) / L)
             fb = np.minimum((ts / L * 10).astype(int), 9)
             for k in range(10):
@@ -91,6 +92,7 @@ def main():
           f"never ranked out on {int((fp >= 1).sum())}/{len(fp)} boards")
     print("first depth where it is ranked out, as % of DeepCubeA's length: median "
           f"{100 * np.median(fp):.0f}%, quartiles {100 * np.quantile(fp, 0.25):.0f}% / {100 * np.quantile(fp, 0.75):.0f}%")
+    print(f"exact score ties at the cutoff (counted as not kept): {100 * np.mean(ties_all):.2f}% of depths")
     print("kept fraction by part of the path (0-10%, ..., 90-100%): "
           + " ".join(f"{100 * np.mean(x):.0f}" if x else "-" for x in per_bin))
 

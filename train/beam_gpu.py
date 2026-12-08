@@ -138,13 +138,17 @@ class Searcher:
         if self.agg == "ucb":
             return P.mean(0) + self.lam * P.std(0)
         if self.agg == "smean":
-            return (P / self._group_std(P, groups).clamp(min=1e-6)).mean(0)
+            # center each member per group, then scale by its std: a constant member contributes 0 instead of a huge
+            # offset that would swamp the others in float32; neither step changes a member's order within a group
+            mu, sd = self._group_stats(P, groups)
+            Z = torch.where(sd > 1e-9, (P.double() - mu) / sd.clamp(min=1e-9), torch.zeros_like(mu))
+            return Z.mean(0).float()
         return P.mean(0)
 
     @staticmethod
-    def _group_std(P, groups):
-        """Sample std of each member's predictions within each group, broadcast back to positions (members x m).
-        Two-pass (mean, then squared deviations) in float64; a group of one position gets 0 (clamped by the caller)."""
+    def _group_stats(P, groups):
+        """Mean and sample std of each member's predictions within each group, broadcast back to positions (members x
+        m), float64. Two-pass (mean, then squared deviations); a group of one position gets std 0."""
         P = P.double()
         if groups is None:
             groups = torch.zeros(P.shape[1], dtype=torch.long, device=P.device)
@@ -154,7 +158,7 @@ class Searcher:
         sums = torch.zeros(P.shape[0], G, dtype=P.dtype, device=P.device).index_add_(1, g, P)
         dev = P - (sums / cnt)[:, g]
         ss = torch.zeros_like(sums).index_add_(1, g, dev * dev)
-        return (ss / (cnt - 1).clamp(min=1)).sqrt()[:, g].float()
+        return (sums / cnt)[:, g], (ss / (cnt - 1).clamp(min=1)).sqrt()[:, g]
 
     def score(self, cells, groups=None):
         if self.heuristic == "md2":

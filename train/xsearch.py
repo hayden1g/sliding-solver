@@ -107,7 +107,12 @@ def main():
     S = bg.Searcher(n, dev, nets, "net", K=0, amp=a.amp, blend=a.blend, agg=a.agg, chunk=4096)
 
     def heuristic_fn(states, is_nnet_format=False):
-        tiles = np.stack([s.tiles for s in states]).astype(np.uint8)
+        if is_nnet_format:  # the fork's nnet format: a list holding one (batch, n*n) tile array
+            tiles = np.asarray(states[0]).reshape(-1, n * n).astype(np.uint8)
+        elif len(states) == 0:
+            return np.zeros(0)
+        else:
+            tiles = np.stack([s.tiles for s in states]).astype(np.uint8)
         out = []
         with torch.no_grad():
             for i in range(0, len(tiles), 16384):
@@ -119,19 +124,22 @@ def main():
         b = [int(x) for x in boards[i]]
         md = bg.manhattan(b, n)
         t0 = time.time()
-        astar = AStar([NPuzzleState(np.array(b, dtype=env.dtype))], env, heuristic_fn, [a.weight])
         ok_time = True
-        while not min(astar.has_found_goal()):
-            astar.step(heuristic_fn, a.batch)
-            if time.time() - t0 > a.time_cap:
-                ok_time = False
-                break
-        secs = time.time() - t0
         sol = ""
-        if ok_time:
-            _, soln, _ = get_path(astar.get_goal_node_smallest_path_cost(0))
-            sol = "".join(env.moves[k] for k in soln)
-        valid = bool(sol) and bg.replay(b, n, sol)
+        if md == 0:  # already solved: the empty solution, no search
+            astar = None
+        else:
+            astar = AStar([NPuzzleState(np.array(b, dtype=env.dtype))], env, heuristic_fn, [a.weight])
+            while not min(astar.has_found_goal()):
+                if time.time() - t0 > a.time_cap:  # checked before each expansion, not after
+                    ok_time = False
+                    break
+                astar.step(heuristic_fn, a.batch)
+            if ok_time:
+                _, soln, _ = get_path(astar.get_goal_node_smallest_path_cost(0))
+                sol = "".join(env.moves[k] for k in soln)
+        secs = time.time() - t0
+        valid = ok_time and bg.replay(b, n, sol)
         if ok_time and not valid:
             sys.exit(f"board {i}: solution does not replay -- move convention mismatch?")
         rows.append([i, len(sol), md, "", f"{secs:.3f}", int(valid), sol])

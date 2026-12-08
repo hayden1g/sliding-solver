@@ -88,7 +88,7 @@ check("net: ensemble + schedule solutions replay (unsolved allowed: random nets)
 big = bg.Searcher(n, "cpu", [netA, netB], "net", K=2, agg="smean")
 e = big.estimate(cells)
 pa_, pb_ = P[0], P[1]
-ref = pa_ / pa_.std() + pb_ / pb_.std()
+ref = (pa_ - pa_.mean()) / pa_.std() + (pb_ - pb_.mean()) / pb_.std()  # centered, then scaled, per member
 check("net: smean aggregation", torch.allclose(e * 2, ref, atol=1e-4))
 
 
@@ -119,5 +119,25 @@ try:
     check("net: smean refuses a width schedule", False)
 except ValueError:
     check("net: smean refuses a width schedule", True)
+# Codex review: a constant member must not erase another member's ordering
+class Const(torch.nn.Module):
+    def forward(self, c, n):
+        return (torch.full((len(c),), 500.0),)
+
+
+class MD(torch.nn.Module):
+    def forward(self, c, n):
+        return (bg.Searcher(n, "cpu", heuristic="md2", K=0).manhattan_t(c),)
+
+
+b4 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 14, 15]
+cm = bg.Searcher(4, "cpu", [Const(), MD()], "net", K=0, agg="smean")
+kids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0, 15],
+                     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 13, 14, 15],
+                     [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 11, 12, 13, 10, 14, 15]], dtype=torch.uint8)
+ec = cm.estimate(kids)
+check("net: smean with a constant member keeps the other member's ordering", int(ec.argmin()) == 0, ec)
+x = cm.solve_batch([b4], 1, [10])[0]
+check("net: smean with a constant member solves the 2-move board optimally", x is not None and len(x) == 2, x)
 print("all passed" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

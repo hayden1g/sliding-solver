@@ -815,3 +815,25 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    6x6 (-2.6% dev, -2.2% test), even at 7x7 (+0.5% dev, -0.85% test) and 10x10 (-0.8%, 10 boards), and longer at 8x8 (+0.7% dev,
    +1.6% test). Behind DeepCubeA on its test split by +2.2% / +3.6% / +9.1% (6x6 / 7x7 / 8x8; v3 ens +4.5% / +4.5% / +7.4%).
    At W=4000 the ensemble is +0.6% / +0.7% behind DeepCubeA's own A* on dev_6x6 / dev_7x7.
+   Mixed v9 + v3 ensemble (Dec 7 2026; dev boards only; no training or code changes; files `train/data/dev17_*`, runner
+   `dev17_run.sh`, report `dev17_report.py`, local). Six nets (v9, v9s1, v9s2, v3, v3s1, v3s2) `--agg smean --amp --blend 0
+   --W 1000`, default retry; smean puts the scaled v3 nets and the scale-free v9 nets on one footing. Compared with the v9
+   ensemble (dev16, smean, blend 0) and the v3 ensemble (dev6 / `dca_v3ens_7x7` / dev16 at 10x10; `--agg mean --blend 0.05`).
+   dev_10x10 was run because the 8x8 result beat both ensembles. All boards solved, 0 retried; all solutions replayed
+   (`dev17_report.py`). The 6-net ensemble costs ~1.8-1.9x per board.
+   | Set | mixed: moves/MD, s/board | v9 ens | v3 ens | mixed vs v9 ens sh / eq / lo | mixed vs v3 ens sh / eq / lo |
+   |---|---|---|---|---|---|
+   | dev_6x6 (30) | 1.3158, 4.76 | 1.3206, 2.67 | 1.3558, 2.50 | 9 / 18 / 3 (-0.37%) | 28 / 1 / 1 (-2.95%) |
+   | dev_7x7 (30) | 1.3389, 11.27 | 1.3588, 6.15 | 1.3524, 5.81 | 22 / 2 / 6 (-1.46%) | 24 / 3 / 3 (-0.99%) |
+   | dev_8x8 (20) | 1.3879, 23.78 | 1.4122, 12.74 | 1.4083, 11.72 | 14 / 1 / 5 (-1.72%) | 16 / 0 / 4 (-1.45%) |
+   | dev2_8x8 (40) | 1.3768, 20.02 | 1.4032, 10.64 | 1.3907, 10.07 | 28 / 2 / 10 (-1.88%) | 23 / 3 / 14 (-1.00%) |
+   | 8x8 combined (60) | 1.3805 | 1.4062 | 1.3965 | 42 / 3 / 15 (-1.83%) | 39 / 3 / 18 (-1.15%) |
+   | dev_10x10 (10) | 1.4399, 78.3 | 1.4686, 41.5 | 1.4807, 39.3 | 8 / 1 / 1 (-1.95%) | 9 / 0 / 1 (-2.75%) |
+   Mean moves, 60 8x8 boards: mixed 453.50, v3 ens 458.77, v9 ens 461.93; dev_10x10: 925.0 / 951.2 / 943.4. For reference at
+   higher cost: v9 ens W=4000 1.3114 / 1.3350 on dev_6x6 / dev_7x7 (10.3 / 24.5 s/board); v3 ens W=4000 1.3603 on the 60 8x8 boards
+   (~36 s/board).
+   Takeaway: unlike three v9 seeds (0.3-1.2% over a single seed), mixing the two families helps: the 6-net ensemble is shorter
+   than both 3-net ensembles at every size, by 1.0-2.0% at 7x7-10x10 against the better of the two (v3 ens at 8x8, v9 ens at
+   7x7 and 10x10) and 0.4% at 6x6 (vs v9 ens), at ~1.9x their time per board. The ordering-only and label-trained nets seem to make
+   different errors, which three seeds of one family do not. At 6x6/7x7 it is close to the v9 ensemble at W=4000 for about
+   half the time per board.

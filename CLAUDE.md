@@ -918,3 +918,67 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    of 0.2% / 0.45%) and agrees slightly less with DeepCubeA (grand_pairs -0.004 to -0.015 on every file), perhaps because part of
    each batch now goes to 8x8/10x10. One seed only; the 8x8/10x10 teacher sees 61 positions per batch vs 256 at the DeepCubeA
    sizes.
+   v10 seeds, ensemble and width (Dec 7-8 2026; dev boards only plus a report-only head-to-head; no code changes, code at 87348cb;
+   files `train/models/v10s1*`, `v10s2*`, `train/data/dev19_*`, `train/data/h2h_v10ens_*`; runners `train/data/v10s_train.sh`,
+   `dev19_run.sh`, reports `dev19_report.py`, `v10s_agree.py`, local). v10s1 / v10s2 = the exact v10 command (args read back from
+   v10.pt, incl. `--teacher-ens-frac 0.06`) with `--seed 1` / `--seed 2`; checkpoint args differ from v10's only in seed and out.
+   55.8 / 57.3 min (~220 s per 2000 steps vs v10's ~410 s, same args: the machine was less loaded, not a different run);
+   teacher_loss 0.336 -> 0.197 / 0.337 -> 0.203 (v10 0.335 -> 0.203).
+   End of training, grand_pairs / child_pairs / child_top1 vs each size's teacher (DeepCubeA at 4x4-7x7, 6-net ensemble at 8x8/10x10):
+   | File | v10 | v10s1 | v10s2 |
+   |---|---|---|---|
+   | exact 4x4 | 0.918 / 0.937 / 0.896 | 0.918 / 0.937 / 0.919 | 0.918 / 0.933 / 0.913 |
+   | dca_5x5 | 0.889 / 0.917 / 0.916 | 0.886 / 0.914 / 0.919 | 0.893 / 0.921 / 0.913 |
+   | dca_6x6 | 0.918 / 0.932 / 0.917 | 0.924 / 0.936 / 0.909 | 0.920 / 0.931 / 0.912 |
+   | dca_7x7 | 0.911 / 0.918 / 0.901 | 0.913 / 0.920 / 0.907 | 0.911 / 0.917 / 0.900 |
+   | op2_6x6 | 0.901 / 0.921 / 0.909 | 0.909 / 0.921 / 0.903 | 0.905 / 0.923 / 0.907 |
+   | op2_7x7 | 0.892 / 0.910 / 0.889 | 0.895 / 0.904 / 0.885 | 0.888 / 0.906 / 0.888 |
+   | op3_6x6 | 0.916 / 0.928 / 0.911 | 0.913 / 0.932 / 0.903 | 0.914 / 0.926 / 0.912 |
+   | op3_7x7 | 0.893 / 0.914 / 0.894 | 0.888 / 0.910 / 0.892 | 0.891 / 0.909 / 0.888 |
+   | dca_8x8 (ensemble) | 0.952 / 0.964 / 0.877 | 0.959 / 0.965 / 0.879 | 0.953 / 0.963 / 0.884 |
+   | op_8x8 (ensemble) | 0.919 / 0.886 / 0.769 | 0.917 / 0.880 / 0.767 | 0.921 / 0.882 / 0.767 |
+   | op2_8x8 (ensemble) | 0.931 / 0.954 / 0.868 | 0.932 / 0.949 / 0.875 | 0.933 / 0.951 / 0.874 |
+   | 10x10 (ensemble) | 0.861 / 0.866 / 0.722 | 0.863 / 0.865 / 0.730 | 0.868 / 0.869 / 0.730 |
+   Values have no scale, as with v10: start pred dca_8x8 995.7 / 1008.9 / 1015.6, 10x10 1838.8 / 1831.1 / 1843.9.
+   Search, `--amp --blend 0`, default retry: v10 ens = v10, v10s1, v10s2 `--agg smean` W=1000; v10 W=4000; v10s1 / v10s2 W=1000;
+   v10 W=1000 = dev18, v9 ens = dev16, mixed 6-net ens = dev17 (both `--agg smean --blend 0 --W 1000`). All boards solved and 0
+   retried in every run; all solutions replayed (`dev19_report.py`). moves/MD (s/board):
+   | Set | v10 ens W=1000 | v10 W=4000 | v10 | v10s1 | v10s2 | v9 ens | mixed 6-net ens |
+   |---|---|---|---|---|---|---|---|
+   | dev_6x6 (30) | 1.3285 (2.66) | | 1.3343 (1.02) | | | 1.3206 (2.67) | 1.3158 (4.76) |
+   | dev_7x7 (30) | 1.3606 (6.10) | | 1.3674 (2.13) | | | 1.3588 (6.15) | 1.3389 (11.27) |
+   | dev_8x8 (20) | 1.3824 (12.52) | 1.3657 (12.71) | 1.3888 (4.20) | 1.3821 (4.26) | 1.3894 (4.23) | 1.4122 (12.74) | 1.3879 (23.78) |
+   | dev2_8x8 (40) | 1.3738 (10.34) | 1.3517 (12.20) | 1.3809 (3.46) | 1.3792 (3.50) | 1.3818 (3.50) | 1.4032 (10.64) | 1.3768 (20.02) |
+   | 8x8 combined (60) | 1.3767 (11.07) | 1.3564 (12.37) | 1.3836 (3.71) | 1.3802 (3.75) | 1.3844 (3.74) | 1.4062 (11.34) | 1.3805 (21.27) |
+   | dev_10x10 (10) | 1.3776 (38.90) | 1.3907 (41.68) | 1.4016 (13.23) | 1.3957 (12.99) | 1.3923 (13.00) | 1.4686 (41.48) | 1.4399 (78.34) |
+   Mean moves, 60 8x8 boards: v10 W=4000 445.57, v10 ens 452.23, mixed 453.50, v10s1 453.40, v10 454.50, v10s2 454.77, v9 ens 461.93;
+   dev_10x10: v10 ens 885.0, v10 W=4000 893.4, v10s2 894.4, v10s1 896.6, v10 900.4, mixed 925.0, v9 ens 943.4.
+   Shorter / equal / longer (change in summed moves):
+   | Set | v10 ens vs mixed | v10 W=4000 vs mixed | v10 ens vs v10 | v10 W=4000 vs v10 | v10 ens vs v9 ens | v10 ens vs v10 W=4000 |
+   |---|---|---|---|---|---|---|
+   | dev_6x6 | 2 / 13 / 15 (+0.96%) | | 10 / 15 / 5 (-0.44%) | | 4 / 15 / 11 (+0.59%) | |
+   | dev_7x7 | 4 / 4 / 22 (+1.62%) | | 16 / 4 / 10 (-0.49%) | | 11 / 3 / 16 (+0.13%) | |
+   | dev_8x8 | 9 / 1 / 10 (-0.39%) | 15 / 0 / 5 (-1.60%) | 10 / 4 / 6 (-0.46%) | 16 / 0 / 4 (-1.66%) | 13 / 1 / 6 (-2.11%) | 5 / 0 / 15 (+1.22%) |
+   | dev2_8x8 | 18 / 3 / 19 (-0.22%) | 32 / 2 / 6 (-1.83%) | 25 / 2 / 13 (-0.52%) | 34 / 1 / 5 (-2.12%) | 29 / 3 / 8 (-2.10%) | 7 / 2 / 31 (+1.63%) |
+   | 8x8 combined | 27 / 4 / 29 (-0.28%) | 47 / 2 / 11 (-1.75%) | 35 / 6 / 19 (-0.50%) | 50 / 1 / 9 (-1.97%) | 42 / 4 / 14 (-2.10%) | 12 / 2 / 46 (+1.50%) |
+   | dev_10x10 | 10 / 0 / 0 (-4.32%) | 10 / 0 / 0 (-3.42%) | 5 / 2 / 3 (-1.71%) | 6 / 0 / 4 (-0.78%) | 10 / 0 / 0 (-6.19%) | 7 / 1 / 2 (-0.94%) |
+   Seed spread among single v10 nets (moves/MD, max/min - 1): 0.30% on the 60 8x8 boards (v10s1 vs v10 32 / 1 / 27, -0.24%; v10s2
+   vs v10 26 / 4 / 30, +0.06%), 0.67% on dev_10x10 (each seed vs v10: 5 / 0 / 5). For reference at higher cost: v3 ens W=4000 1.3603
+   on the 60 8x8 boards (~36 s/board).
+   Head-to-head (report-only), v10 ens (`--agg smean --amp --blend 0 --W 1000`, default retry), first 50 boards of the DeepCubeA test
+   split; all solved, 0 retried; all solutions replayed by `compare.py` (`dev19_report.py`). Other rows = the h2h runs above.
+   | Size | v10 ens: mean, moves/MD, s/board | DeepCubeA mean, moves/MD | vs DeepCubeA sh / eq / lo | vs mixed (mean) | vs v9 ens (mean) | vs v3 ens (mean) |
+   |---|---|---|---|---|---|---|
+   | 6x6 | 182.36, 1.3307, 2.38 | 177.84, 1.2977 | 1 / 4 / 45 (+2.54%) | 6 / 25 / 19 (+0.60%; 181.28) | 5 / 30 / 15 (+0.31%; 181.80) | 37 / 9 / 4 (-1.89%; 185.88) |
+   | 7x7 | 296.20, 1.3513, 5.79 | 285.28, 1.3015 | 0 / 0 / 50 (+3.83%) | 9 / 11 / 30 (+0.86%; 293.68) | 19 / 6 / 25 (+0.24%; 295.48) | 24 / 4 / 22 (-0.60%; 298.00) |
+   | 8x8 | 456.36, 1.3728, 10.09 | 430.00, 1.2935 | 0 / 0 / 50 (+6.13%) | 23 / 3 / 24 (+0.29%; 455.04) | 41 / 4 / 5 (-2.74%; 469.24) | 31 / 4 / 15 (-1.18%; 461.80) |
+   Gap to DeepCubeA on its test split, v10 ens / mixed / v9 ens / v3 ens: 6x6 +2.5% / +1.9% / +2.2% / +4.5%, 7x7 +3.8% / +2.9% / +3.6% /
+   +4.5%, 8x8 +6.1% / +5.8% / +9.1% / +7.4%.
+   Takeaway: the three v10 seeds agree closely (0.30% spread at 8x8, 0.67% at 10x10; v9 0.9% at 8x8, v3 2.0%), so, as with v9, the
+   3-student ensemble gains little over one student: -0.50% at 8x8, -0.4% / -0.5% at 6x6 / 7x7, -1.7% at 10x10 (10 boards), at ~3x
+   the time per board. At 8x8 it ties the mixed 6-net ensemble (dev -0.28%, 27 / 4 / 29; test +0.29%, 23 / 3 / 24) at about half its
+   time per board; at 6x6/7x7 it is behind the mixed ensemble (dev +0.96% / +1.62%, test +0.60% / +0.86%) and level with the v9 ensemble.
+   Spending the same time on width works better at 8x8: v10 alone at W=4000 (12.4 s/board, ~0.6x the mixed ensemble's) is 1.75% shorter
+   than the mixed ensemble (47 / 2 / 11) and 1.50% shorter than the v10 ensemble at about equal time (46 of 60 boards). At 10x10 the
+   order flips: the v10 ensemble is 0.94% shorter than v10 W=4000 (7 / 1 / 2), and both are 3.4-4.3% shorter than the mixed ensemble
+   on all 10 boards (only 10 boards). W=4000 was run at 8x8/10x10 only.

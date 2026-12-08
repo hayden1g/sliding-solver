@@ -139,5 +139,38 @@ ec = cm.estimate(kids)
 check("net: smean with a constant member keeps the other member's ordering", int(ec.argmin()) == 0, ec)
 x = cm.solve_batch([b4], 1, [10])[0]
 check("net: smean with a constant member solves the 2-move board optimally", x is not None and len(x) == 2, x)
+# lookahead scorer: equals a plain-Python min over every position exactly d moves away
+def walks(b, nn, d):
+    out = [b]
+    for _ in range(d):
+        nxt = []
+        for x in out:
+            z = x.index(0)
+            r, c = divmod(z, nn)
+            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if 0 <= r + dr < nn and 0 <= c + dc < nn:
+                    y = x[:]
+                    t = (r + dr) * nn + c + dc
+                    y[z], y[t] = y[t], y[z]
+                    nxt.append(y)
+        out = nxt
+    return out
+
+
+def md_py(b, nn):
+    return sum(abs(i // nn - (v - 1) // nn) + abs(i % nn - (v - 1) % nn) for i, v in enumerate(b) if v)
+
+
+lk_cells = torch.tensor([scramble(n, 25, 300 + i) for i in range(12)], dtype=torch.uint8)
+for d in (1, 2, 3):
+    got = bg.LookNet(MD(), d, sub=5)(lk_cells, n)[0]
+    ref = torch.tensor([float(min(md_py(y, n) for y in walks(b, n, d))) for b in lk_cells.tolist()])
+    check(f"LookNet depth {d} == min over all positions {d} moves away", torch.equal(got, ref), (got, ref))
+check("LookNet depth 0 == the net itself", torch.equal(bg.LookNet(MD(), 0)(lk_cells, n)[0], MD()(lk_cells, n)[0]))
+lk = bg.Searcher(n, "cpu", [bg.LookNet(netA, 1)], "net", K=4)
+xs = lk.solve_batch(boards, 8, caps)
+check("LookNet in the beam: solutions replay, batch-independent",
+      all(x is None or bg.replay(b, n, x) for b, x in zip(boards, xs))
+      and xs == [lk.solve_batch([b], 8, [120])[0] for b in boards])
 print("all passed" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

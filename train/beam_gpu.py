@@ -22,6 +22,7 @@ Output CSV columns match beam_baseline (id,moves,md,md_lc,seconds,valid,solution
 """
 import argparse
 import csv
+import re
 import os
 import sys
 import time
@@ -57,6 +58,51 @@ def replay(board, n, moves):
 
 def manhattan(board, n):
     return sum(abs((v - 1) // n - c // n) + abs((v - 1) % n - c % n) for c, v in enumerate(board) if v)
+
+
+class LookNet(torch.nn.Module):
+    """Lookahead scorer: a position's score is the lowest score its wrapped net gives any position exactly `depth`
+    moves away (every move sequence, back-moves included). A uniform depth adds the same number of moves to every
+    candidate, so the min alone orders them; it works for nets without a scale. 4**depth net evaluations per position,
+    done in sub-batches of `sub` positions to bound memory. --model lookD:ckpt in the CLI."""
+
+    def __init__(self, net, depth, sub=1024):
+        super().__init__()
+        self.net, self.depth, self.sub = net, depth, sub
+
+    @staticmethod
+    def expand(cells, ok, n):
+        """All four blank moves of each position: (B*4, N) cells and validity (invalid moves inherit the parent)."""
+        B, N = cells.shape
+        z = (cells == 0).int().argmax(1)
+        zr, zc = z // n, z % n
+        ch = cells.unsqueeze(1).repeat(1, 4, 1)
+        okk = ok.unsqueeze(1).repeat(1, 4)
+        rows = torch.arange(B, device=cells.device)
+        for k, (dr, dc) in enumerate(((1, 0), (-1, 0), (0, 1), (0, -1))):
+            rr, cc = zr + dr, zc + dc
+            v = (rr >= 0) & (rr < n) & (cc >= 0) & (cc < n)
+            to = (rr.clamp(0, n - 1) * n + cc.clamp(0, n - 1)).long()
+            c = ch[:, k]
+            t = cells[rows, to]
+            c[rows[v], z[v].long()] = t[v]
+            c[rows[v], to[v]] = 0
+            okk[:, k] &= v
+        return ch.view(B * 4, N), okk.view(B * 4)
+
+    def forward(self, cells, n):
+        if self.depth == 0:
+            return self.net(cells, n)
+        out = []
+        for i in range(0, len(cells), self.sub):
+            f = cells[i:i + self.sub]
+            ok = torch.ones(len(f), dtype=torch.bool, device=cells.device)
+            for _ in range(self.depth):
+                f, ok = self.expand(f, ok, n)
+            h = self.net(f, n)[0].float()
+            h = torch.where(ok, h, torch.full_like(h, float("inf")))
+            out.append(h.view(-1, 4 ** self.depth).min(1).values)
+        return (torch.cat(out),)
 
 
 class Searcher:
@@ -349,7 +395,8 @@ def main():
     ap.add_argument("boards")
     ap.add_argument("out")
     ap.add_argument("--model", default=None, help="checkpoint, or comma-separated checkpoints for an ensemble; "
-                                                   "dca:FORKDIR uses DeepCubeA's net from a local fork (4x4-7x7)")
+                                                   "dca:FORKDIR uses DeepCubeA's net from a local fork (4x4-7x7); "
+                                                   "lookD:SPEC scores each position by the best of SPEC's scores D moves ahead")
     ap.add_argument("--agg", default="mean", choices=["mean", "max", "ucb", "smean"],
                     help="ensemble aggregation: mean, max (pessimistic), ucb (mean + lam * std), smean (scale-free mean, "
                          "for ordering-only nets; use with --blend 0)")
@@ -379,7 +426,16 @@ def main():
             sys.exit("--model is required for --heuristic net")
         net = []
         for m in args.model.split(","):
-            if m.startswith("dca:"):  # DeepCubeA's network from a local fork checkout (see xsearch.py)
+            look = re.match(r"look(\d+):(.*)$", m)
+            if look:  # lookahead scorer around a checkpoint (or dca: spec)
+                inner = look.group(2)
+                if inner.startswith("dca:"):
+                    from xsearch import load_dca_net
+                    base = load_dca_net(inner[4:], n, dev)
+                else:
+                    base = load_model(inner, dev)
+                net.append(LookNet(base, int(look.group(1))).eval())
+            elif m.startswith("dca:"):  # DeepCubeA's network from a local fork checkout (see xsearch.py)
                 from xsearch import load_dca_net
                 net.append(load_dca_net(m[4:], n, dev))
             else:

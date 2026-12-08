@@ -35,6 +35,11 @@ softplus((h_better - h_worse) / --teacher-tau). That is scale-free, so it cannot
 (DeepCubeA's net overestimates uniformly random boards, by ~50 moves at 7x7 starts). Evals then report, for those
 sizes, MAE vs the teacher and how often net and teacher agree on the order of a position's children (top1: same best
 child; pairs: same order of each pair of children) and of its two-move neighbourhood (grand_pairs).
+Ensemble teacher (--teacher-ens a.pt,b.pt,... for --teacher-ens-sizes): our own nets as the teacher where DeepCubeA has
+no model (8x8 and up). Order mode only: within each scoring call every member is centered and divided by its std, then
+averaged (the same scale-free mean as beam_gpu --agg smean), so ordering-only and labelled nets can be mixed; the
+mean is then multiplied by the std of Manhattan distance over the call, so the order loss's 0.5 gap and tau stay
+roughly in moves (in z-units no two-move pair at 8x8/10x10 clears the gap).
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -187,6 +192,25 @@ def predict(net, cells_np, n, device, bs=8192):
     return torch.cat(out).numpy() if out else np.zeros(0)
 
 
+class EnsTeacher(torch.nn.Module):
+    """Scale-free mean of several of our nets (per call: center and scale each member, then average)."""
+
+    def __init__(self, nets):
+        super().__init__()
+        self.nets = torch.nn.ModuleList(nets)
+
+    @torch.no_grad()
+    def forward(self, cells, n):
+        P = torch.stack([m(cells, n)[0].float() for m in self.nets]).double()
+        mu, sd = P.mean(1, keepdim=True), P.std(1, keepdim=True)
+        Z = torch.where(sd > 1e-9, (P - mu) / sd.clamp(min=1e-9), torch.zeros_like(P))
+        # back to a move-like scale: z-units would put every two-move pair under the order loss's 0.5 gap (and make
+        # tau meaningless), so multiply by the std of Manhattan distance over the same call (member-independent)
+        md_sd = manhattan_t(cells, n).double().std() if len(cells) > 1 else torch.ones((), dtype=torch.float64,
+                                                                                          device=cells.device)
+        return ((Z.mean(0) * md_sd).float(),)
+
+
 @torch.no_grad()
 def teacher_agreement(net, teacher, cells, n):
     """MAE vs teacher, and agreement on the order of each position's children (top-1 and pairwise)."""
@@ -319,6 +343,8 @@ def main():
                     help="weight of the exact/upper-bound label loss; 0 trains only on the other losses (e.g. a teacher)")
     ap.add_argument("--teacher", default=None, help="distill from DeepCubeA's net: dca:FORKDIR")
     ap.add_argument("--teacher-sizes", default="6,7", help="board sizes that get the teacher loss (fork has 4-7)")
+    ap.add_argument("--teacher-ens", default=None, help="ensemble teacher from our checkpoints: a.pt,b.pt,... (order mode)")
+    ap.add_argument("--teacher-ens-sizes", default="8", help="board sizes taught by --teacher-ens")
     ap.add_argument("--teacher-weight", type=float, default=1.0)
     ap.add_argument("--teacher-offpath", type=float, default=0.5, help="probability of a random neighbour instead")
     ap.add_argument("--teacher-mode", default="value", choices=["value", "order"],
@@ -349,12 +375,24 @@ def main():
               [Source(q, "upper", device, under=w) for q, w in map(split_w, args.upper)]
     rank = [RankSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0), args.rank)]
     teachers = {}
+    if args.teacher_ens:
+        if args.teacher_mode != "order":
+            sys.exit("--teacher-ens needs --teacher-mode order (its values have no scale)")
+        from model import load as load_ckpt
+        ens = EnsTeacher([load_ckpt(c, device) for c in args.teacher_ens.split(",")]).to(device).eval()
+        for q in ens.parameters():
+            q.requires_grad_(False)
+        for tn in sorted({int(x) for x in args.teacher_ens_sizes.split(",") if x}):
+            teachers[tn] = ens
+        print(f"ensemble teacher: {len(ens.nets)} nets for sizes {sorted(teachers)}")
     if args.teacher:
         kind, fork = args.teacher.split(":", 1)
         if kind != "dca":
             sys.exit("--teacher must be dca:FORKDIR")
         from xsearch import load_dca_net
         for tn in sorted({int(x) for x in args.teacher_sizes.split(",") if x}):
+            if tn in teachers:
+                sys.exit(f"size {tn} has two teachers (--teacher-sizes and --teacher-ens-sizes overlap)")
             teachers[tn] = load_dca_net(fork, tn, device)
             for q in teachers[tn].parameters():
                 q.requires_grad_(False)

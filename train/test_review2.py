@@ -218,5 +218,32 @@ r = subprocess.run([PY, os.path.join(HERE, "rank_pairs.py"), bb, dca, npz, "--mo
 check("rank_pairs: no records -> exits with a message, writes no file",
       r.returncode != 0 and not os.path.exists(npz) and "no ranking records" in (r.stdout + r.stderr), r.stderr[-400:])
 
+# --- EnsTeacher: output on a move-like scale, so two-move pairs clear the order loss's 0.5 gap
+class _MDNet(torch.nn.Module):  # stand-in member: k * Manhattan distance (+ b); any positive scale
+    def __init__(self, k, b):
+        super().__init__()
+        self.k, self.b = k, b
+
+    def forward(self, cells, n):
+        return (self.k * tr.manhattan_t(cells, n) + self.b,)
+
+
+g = torch.Generator().manual_seed(0)
+starts = []
+for _ in range(64):  # random-walk 6x6 positions from the goal
+    c = torch.tensor(list(range(1, 36)) + [0], dtype=torch.uint8)[None]
+    for _ in range(int(torch.randint(20, 200, (1,), generator=g))):
+        ch, ok = tr.children(c, 6)
+        c = ch[0, torch.multinomial(ok[0].float(), 1, generator=g)]
+    starts.append(c)
+gc, gok = tr.two_step(torch.cat(starts), 6)
+ens = tr.EnsTeacher([_MDNet(1.0, 0.0), _MDNet(3.5, 40.0)])
+ht = ens(gc.view(-1, 36), 6)[0].view(64, 16)
+md = tr.manhattan_t(gc.view(-1, 36), 6).view(64, 16)
+dt, dm = ht[:, :, None] - ht[:, None, :], md[:, :, None] - md[:, None, :]
+v = gok[:, :, None] & gok[:, None, :] & (dm.abs() >= 2)
+check("EnsTeacher: MD-ordered members -> pairs 2 MD apart differ by ~2 (clear the 0.5 gap)",
+      bool(v.any()) and float((dt[v] - dm[v]).abs().max()) < 1e-3, f"max dev {float((dt[v] - dm[v]).abs().max()):.4f}")
+
 print("all passed" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

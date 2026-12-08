@@ -982,3 +982,40 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    than the mixed ensemble (47 / 2 / 11) and 1.50% shorter than the v10 ensemble at about equal time (46 of 60 boards). At 10x10 the
    order flips: the v10 ensemble is 0.94% shorter than v10 W=4000 (7 / 1 / 2), and both are 3.4-4.3% shorter than the mixed ensemble
    on all 10 boards (only 10 boards). W=4000 was run at 8x8/10x10 only.
+   Lookahead diagnostic (Dec 8 2026; dev boards only; code at 9b08e8d; files `train/data/dev20_*`; runner `dev20_run.sh`,
+   report `dev20_report.py`, local). `beam_gpu.py --model lookD:CKPT` scores each position by the lowest of CKPT's scores over
+   all positions exactly D moves ahead (every move sequence, back-moves included; 4^D net calls per position, invalid moves
+   masked); a uniform depth adds the same number of moves to every candidate, so it works for nets without a scale. Tests in
+   `train/test_beam_options.py` (matches a plain-Python min over all walks for D = 1-3; solutions replay; batch-independent:
+   board 0 of dev_8x8 at look2 W=1000 gives the same solution string alone as in the 20-board batch). All runs single net
+   v10.pt `--amp --blend 0`, default retry; plain W=1000 / W=4000 = dev18 / dev19, plain W=16000 run here. Cost = net calls per
+   layer relative to plain W=1000. All boards solved and 0 retried in every run; all solutions replayed (`dev20_report.py`).
+   moves/MD (s/board):
+   | Run (cost) | dev_8x8 (20) | dev2_8x8 (40) | 8x8 combined (60) | dev_10x10 (10) |
+   |---|---|---|---|---|
+   | plain W=1000 (1x) | 1.3888 (4.20) | 1.3809 (3.46) | 1.3836 (3.71) | 1.4016 (13.23) |
+   | plain W=4000 (4x) | 1.3657 (12.71) | 1.3517 (12.20) | 1.3564 (12.37) | 1.3907 (41.68) |
+   | look1 W=1000 (4x) | 1.3837 (21.13) | 1.3721 (18.02) | 1.3760 (19.06) | 1.4094 (56.48) |
+   | look2 W=250 (4x) | 1.4086 (20.66) | 1.4067 (18.84) | 1.4073 (19.45) | |
+   | plain W=16000 (16x) | 1.3442 (47.80) | | | |
+   | look2 W=1000 (16x) | 1.3748 (68.93) | | | |
+   Mean moves, 60 8x8 boards: plain W=4000 445.57, look1 W=1000 452.00, plain W=1000 454.50, look2 W=250 462.30; dev_8x8: plain
+   W=16000 442.50, look2 W=1000 452.60; dev_10x10: plain W=4000 893.4, plain W=1000 900.4, look1 W=1000 905.4.
+   Shorter / equal / longer (change in summed moves):
+   | Comparison | dev_8x8 | dev2_8x8 | 8x8 combined | dev_10x10 |
+   |---|---|---|---|---|
+   | look2 W=1000 vs plain W=1000 | 14 / 2 / 4 (-1.01%) | | | |
+   | look2 W=1000 vs plain W=16000 | 2 / 1 / 17 (+2.28%) | | | |
+   | look1 W=1000 vs plain W=4000 | 3 / 0 / 17 (+1.31%) | 6 / 2 / 32 (+1.51%) | 9 / 2 / 49 (+1.44%) | 3 / 0 / 7 (+1.34%) |
+   | look2 W=250 vs plain W=4000 | 1 / 1 / 18 (+3.14%) | 2 / 2 / 36 (+4.07%) | 3 / 3 / 54 (+3.76%) | |
+   | look1 W=1000 vs plain W=1000 | 10 / 4 / 6 (-0.37%) | 22 / 5 / 13 (-0.64%) | 32 / 9 / 19 (-0.55%) | 3 / 0 / 7 (+0.56%) |
+   | look2 W=250 vs plain W=1000 | 7 / 0 / 13 (+1.42%) | 10 / 2 / 28 (+1.86%) | 17 / 2 / 41 (+1.72%) | |
+   | look1 W=1000 vs look2 W=250 | 14 / 2 / 4 (-1.77%) | 34 / 0 / 6 (-2.46%) | 48 / 2 / 10 (-2.23%) | |
+   (For reference, plain W=16000 vs plain W=1000 / W=4000 on dev_8x8: 19 / 0 / 1 (-3.22%) / 17 / 2 / 1 (-1.58%).)
+   Takeaway: at equal net calls, width beats lookahead every time. At 4x, look1 W=1000 is 1.44% longer than plain W=4000 at 8x8
+   (longer on 49 of 60) and 1.34% longer at 10x10; look2 W=250 is 3.76% longer, and even 1.72% longer than plain W=1000 at a
+   quarter of the cost, so narrowing the beam costs more than two moves of lookahead gain. At 16x, look2 W=1000 is 2.28% longer
+   than plain W=16000 (longer on 17 of 20). Lookahead over plain W=1000 gains little (look1 -0.55% at 8x8, +0.56% at 10x10; look2
+   W=1000 -1.01% on 20 boards), against -2.0% / -3.2% for 4x / 16x width. In wall time the lookahead runs are also slower than
+   the plain runs with equal net calls (1.4-1.6x per board). So v10's errors are not short-range ones that a 1-2 move lookahead
+   fixes, consistent with polish finding beam solutions already optimal over short windows.

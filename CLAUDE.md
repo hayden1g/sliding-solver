@@ -1083,3 +1083,34 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    30 on the 32 boards v11 solved) and +3.0% at 10x10. The rank loss is fitted on its training records (beats_all 0.96) but
    barely generalizes to held-out boards (0.58 -> 0.62), and teacher agreement drops slightly on every file (8x8 grand_pairs
    -0.010 to -0.013). Wider beam on v11 helps little (-0.7% on boards both widths solved) and solves fewer boards. One seed.
+7. Final report-only evaluation (Dec 8-9 2026; no selection, no training or code changes; code at fbc4f0a; files
+   `train/data/final_*`, `train/data/report_10x10.txt`; runner `train/data/final_run.sh`, report `final_report.py`, local).
+   REPORT-ONLY board set: `gen_data boards 10 50 4010000000000` -> `train/data/report_10x10.txt` (seed 4010000000000; 50
+   distinct boards, no repeats with any board file in train/data, train/ext, data). Never train, tune or select on it.
+   Runs, one at a time: v10.pt `--amp --blend 0 --W 4000`, default retry, on ALL boards of the DeepCubeA test splits (5x5-8x8)
+   and on report_10x10; DeepCubeA's net in our beam (`--model dca:FORK --amp --blend 0 --W 4000`) on the 5x5-7x7 test splits;
+   `beam_baseline` W=10000 K=14 (the dev_10x10 settings) on report_10x10. The PC shut down during the v10 report_10x10 run;
+   that run was restarted from scratch (the earlier runs had finished and were kept). Every solution, ours, the baseline's
+   and DeepCubeA's published ones, replayed (`final_report.py`, via `compare.py`'s replay; checked against `compare.py` on
+   the h2h v10 ensemble run). 0 retried in every beam_gpu run. The baseline found no solution on report_10x10 board 47
+   (empty solution after 70 s: its beam never reached the endings table, not a wrong solution). Means and moves/MD are over
+   boards both sides solved; s/board = beam_gpu wall per board (batched), baseline = wall / boards on 16 threads.
+   | Size | boards | DeepCubeA published: mean, moves/MD | ours, v10 W=4000: solved, mean, moves/MD, s/board | DeepCubeA's net in our beam W=4000 | baseline W=10000 |
+   |---|---|---|---|---|---|
+   | 5x5 | 250 | 101.83, 1.3430 | 250/250, 102.72, 1.3548, 1.15 | 250/250, 101.86, 1.3434, 1.80 | |
+   | 6x6 | 262 | 176.60, 1.2982 | 262/262, 180.02, 1.3233, 2.72 | 262/262, 177.26, 1.3030, 4.02 | |
+   | 7x7 | 270 | 283.56, 1.3076 | 270/270, 290.00, 1.3373, 6.79 | 270/270, 286.60, 1.3216, 8.26 | |
+   | 8x8 | 232 | 425.74, 1.2904 | 232/232, 446.81, 1.3542, 12.07 | (no 8x8 model) | |
+   | 10x10 report | 50 | (none) | 50/50, 897.94, 1.3852, 39.12 | (no model) | 49/50, 1025.35, 1.5834, 2.58 |
+   (10x10 baseline mean and moves/MD over its 49 solved boards; v10 on the same 49: 897.14, 1.3854.) Shorter / equal / longer
+   (change in summed moves):
+   | Comparison | 5x5 | 6x6 | 7x7 | 8x8 | 10x10 |
+   |---|---|---|---|---|---|
+   | v10 vs DeepCubeA | 0 / 153 / 97 (+0.88%) | 3 / 36 / 223 (+1.94%) | 17 / 15 / 238 (+2.27%) | 1 / 1 / 230 (+4.95%) | |
+   | DeepCubeA's net in our beam vs DeepCubeA | 0 / 246 / 4 (+0.03%) | 15 / 156 / 91 (+0.37%) | 18 / 46 / 206 (+1.07%) | | |
+   | v10 vs DeepCubeA's net in our beam | 0 / 157 / 93 (+0.85%) | 6 / 56 / 200 (+1.56%) | 51 / 28 / 191 (+1.19%) | | |
+   | v10 vs baseline | | | | | 49 / 0 / 0 (-12.50%, 49 boards) |
+   Summary: on the full DeepCubeA test splits, v10 at W=4000 solves every board and is +0.9% / +1.9% / +2.3% / +5.0% longer
+   than DeepCubeA's published solutions (5x5-8x8), at 1.2-12 s/board. DeepCubeA's own net in our beam comes within
+   +0.03% / +0.37% / +1.07% of them. On the fresh 10x10 report set, v10 is 12.5% shorter than the classical baseline on every
+   board both solved (moves/MD 1.385 vs 1.583), and solves the one board the baseline does not.

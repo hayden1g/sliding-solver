@@ -60,6 +60,39 @@ def manhattan(board, n):
     return sum(abs((v - 1) // n - c // n) + abs((v - 1) % n - c % n) for c, v in enumerate(board) if v)
 
 
+def transpose_lut(n, device):
+    """Position map and tile relabelling for the transpose symmetry: reflect across the main diagonal and relabel each
+    tile by its reflected goal cell. The goal maps to itself and every move maps to a move (U<->L, D<->R), so a board
+    and its transpose have the same optimal distance (checked exhaustively on 3x3)."""
+    i = torch.arange(n * n, device=device)
+    tr = (i % n) * n + i // n
+    lut = torch.zeros(n * n, dtype=torch.long, device=device)
+    lut[1:] = tr[:-1] + 1  # tile v (goal cell v-1) -> tile whose goal cell is tr(v-1)
+    return tr, lut
+
+
+def transpose_cells(cells, n):
+    tr, lut = transpose_lut(n, cells.device)
+    out = torch.empty_like(cells)
+    out[:, tr] = lut[cells.long()].to(cells.dtype)
+    return out
+
+
+class SymNet(torch.nn.Module):
+    """Symmetric views: the mean of a net's score on a board and on its transpose (same distance by symmetry), a
+    two-view ensemble whose diversity comes from the puzzle's geometry. Both views use one net, so the scales match.
+    CLI: --views 2."""
+
+    def __init__(self, net):
+        super().__init__()
+        self.net = net
+
+    def forward(self, cells, n):
+        a = self.net(cells, n)[0].float()
+        b = self.net(transpose_cells(cells, n), n)[0].float()
+        return ((a + b) / 2,)
+
+
 class LookNet(torch.nn.Module):
     """Lookahead scorer: a position's score is the lowest score its wrapped net gives any position exactly `depth`
     moves away (every move sequence, back-moves included). A uniform depth adds the same number of moves to every
@@ -397,6 +430,8 @@ def main():
     ap.add_argument("--model", default=None, help="checkpoint, or comma-separated checkpoints for an ensemble; "
                                                    "dca:FORKDIR uses DeepCubeA's net from a local fork (4x4-7x7); "
                                                    "lookD:SPEC scores each position by the best of SPEC's scores D moves ahead")
+    ap.add_argument("--views", type=int, default=1, choices=[1, 2],
+                    help="2 = score each position as the mean over it and its transpose (same distance by symmetry)")
     ap.add_argument("--agg", default="mean", choices=["mean", "max", "ucb", "smean"],
                     help="ensemble aggregation: mean, max (pessimistic), ucb (mean + lam * std), smean (scale-free mean, "
                          "for ordering-only nets; use with --blend 0)")
@@ -440,6 +475,8 @@ def main():
                 net.append(load_dca_net(m[4:], n, dev))
             else:
                 net.append(load_model(m, dev))
+    if args.views == 2 and net:
+        net = [SymNet(m).eval() for m in net]
     t0 = time.time()
     S = Searcher(n, dev, net, args.heuristic, args.K, amp=args.amp, blend=args.blend, chunk=args.chunk,
                  agg=args.agg, lam=args.lam)

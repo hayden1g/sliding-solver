@@ -172,5 +172,35 @@ xs = lk.solve_batch(boards, 8, caps)
 check("LookNet in the beam: solutions replay, batch-independent",
       all(x is None or bg.replay(b, n, x) for b, x in zip(boards, xs))
       and xs == [lk.solve_batch([b], 8, [120])[0] for b in boards])
+# transpose symmetry: exact 3x3 distances are preserved, twice = identity, SymNet of an exact scorer is exact
+from collections import deque  # noqa: E402
+g3 = tuple(list(range(1, 9)) + [0])
+dist3 = {g3: 0}
+dq = deque([g3])
+while dq:
+    st = dq.popleft()
+    for y in walks(list(st), 3, 1):
+        if tuple(y) not in dist3:
+            dist3[tuple(y)] = dist3[st] + 1
+            dq.append(tuple(y))
+sample = random.Random(4).sample(sorted(dist3), 2000)
+c3 = torch.tensor(sample, dtype=torch.uint8)
+t3 = bg.transpose_cells(c3, 3)
+check("transpose preserves exact 3x3 distance (2000 states)",
+      all(dist3[tuple(x)] == dist3[tuple(y)] for x, y in zip(c3.tolist(), t3.tolist())))
+check("transpose twice is the identity", torch.equal(bg.transpose_cells(t3, 3), c3))
+
+
+class Exact3(torch.nn.Module):
+    def forward(self, c, n):
+        return (torch.tensor([float(dist3[tuple(x)]) for x in c.tolist()]),)
+
+
+check("SymNet of an exact scorer is exact", torch.equal(bg.SymNet(Exact3())(c3, 3)[0], Exact3()(c3, 3)[0]))
+sy = bg.Searcher(n, "cpu", [bg.SymNet(netA)], "net", K=4)
+ys = sy.solve_batch(boards, 8, caps)
+check("SymNet in the beam: solutions replay, batch-independent",
+      all(x is None or bg.replay(b, n, x) for b, x in zip(boards, ys))
+      and ys == [sy.solve_batch([b], 8, [120])[0] for b in boards])
 print("all passed" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

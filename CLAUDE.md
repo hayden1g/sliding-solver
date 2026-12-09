@@ -1156,3 +1156,35 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    (7 / 0 / 3, 10 boards). No plain W=2000 at 10x10 and no plain W=8000, so neither 10x10 gain has an equal-cost width reference.
    views2 W=4000 on dev2_8x8 took 29.7 s/board vs 24.4 on dev_8x8, while every other run is faster on dev2_8x8, so its time may
    include other load on the machine. Search results only, no code changed after them.
+9. Daanbe 8x8 net in our beam (Dec 9 2026; DeepCubeA TRAIN-split boards only, the test split untouched; code at b9203d3;
+   files `train/data/dev23_*`; runner `dev23_run.sh`, report `dev23_report.py`, local). The weights are Daanbe's (a DeepCubeA
+   ResnetModel trained for 8x8, from the public Colab linked in dph's openslidy README; Drive zip sha256 5c1b5f3d2305a037...
+   47d8, `model_state_dict.pt` sha256 b0ade7e3bd907cb1...467d). They live OUTSIDE the repo (local path in `CLAUDE.local.md`)
+   and are never committed; only `model_state_dict.pt` and `environments/n_puzzle.py` were extracted, and no code from the
+   zip was run. `beam_gpu.py --model dca:FILE.pt` builds the net from the state dict alone (`xsearch.SDResnet`, loaded
+   strictly; tests in `train/test_sdnet.py`). Sanity: `n_puzzle.py` has goal 1..63 then blank, input = tile at each cell,
+   one-hot depth 64 (same as ours), `ResnetModel(64, 64, 10000, 2000, 6, 1, batch_norm=True)`; loaded as fc1 4096 -> 10000,
+   fc2 -> 2000, 6 blocks, 109.1M params; embedding-bag first layer kept (matches the dense form), but on this GPU it is slower
+   than dense (82k vs 97k positions/s at chunk 16384; not changed). Value at the goal 0.00 (raw -0.04). value/MD 1.480 on
+   dev_8x8's first 10 boards, 1.484 on the 40 boards below (published 1.304), i.e. ~1.13x the published length; the
+   released 7x7 net on its first 10 train boards: value/MD 2.66, 2.03x published. Along published solutions (first 10
+   boards) corr(value, remaining moves) 0.9992 (released 7x7: 0.940).
+   Boards: first 40 of the DeepCubeA 8x8 TRAIN split (ids 0-39; mean MD 328.5). All runs `--blend 0`, default K and retry;
+   all solved, 0 retried; every solution, ours and the published ones, replayed (`dev23_report.py` via `compare.replay`).
+   vs published = board by board against DeepCubeA's published solution (change = ratio of summed moves).
+   | Run | solved | mean moves | moves/MD | s/board | vs published: moves/board, change | shorter / equal / longer |
+   |---|---|---|---|---|---|---|
+   | published (DeepCubeA sheet) | 40/40 | 428.18 | 1.3035 | | | |
+   | a. Daanbe W=1000 | 40/40 | 428.32 | 1.3040 | 14.3 | +0.15 (+0.04%) | 7 / 28 / 5 |
+   | b. Daanbe W=1000 --views 2 | 40/40 | 427.68 | 1.3020 | 27.6 | -0.50 (-0.12%) | 17 / 11 / 12 |
+   | c. Daanbe W=4000 | 40/40 | 423.77 | 1.2901 | 51.8 | -4.40 (-1.03%) | 32 / 5 / 3 |
+   | d. Daanbe W=4000 --views 2 | 40/40 | 423.73 | 1.2900 | 103.2 | -4.45 (-1.04%) | 31 / 4 / 5 |
+   | v10 W=4000 `--amp` (optimistic, see below) | 40/40 | 451.77 | 1.3754 | 12.4 | +23.60 (+5.51%) | 0 / 0 / 40 |
+   v10 trained on these boards' published paths (path_dca_8x8 positions; ids 0 and 20 are in train.py's validation split),
+   so its number is optimistic. Between runs: b vs a 17 / 12 / 11 (-0.15%); c vs a 31 / 7 / 2 (-1.06%); d vs c 16 / 8 / 16
+   (-0.01%); d vs b 30 / 5 / 5 (-0.92%); a / c vs v10 W=4000: 40 / 0 / 0 (-5.19% / -6.20%).
+   Takeaway: Daanbe's 8x8 net in our beam matches DeepCubeA's published 8x8 solutions at W=1000 (+0.04%, equal on 28/40) and
+   beats them at W=4000 (-1.03%, shorter on 32/40), and is 6.2% shorter than v10 at the same width on every board (at ~4x
+   v10's time per board: a 109M-param FC net vs v10's conv net). As at 6x6/7x7, the gap to DeepCubeA at 8x8 is the net, not
+   the search. The transpose view adds nothing at 8x8 with this net (-0.12% at W=1000, -0.01% at W=4000, at 2x the cost).
+   40 TRAIN-split boards only, chosen for their published solutions; not a head-to-head on the test split.

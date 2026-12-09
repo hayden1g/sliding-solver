@@ -1019,3 +1019,67 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    W=1000 -1.01% on 20 boards), against -2.0% / -3.2% for 4x / 16x width. In wall time the lookahead runs are also slower than
    the plain runs with equal net calls (1.4-1.6x per board). So v10's errors are not short-range ones that a 1-2 move lookahead
    fixes, consistent with polish finding beam solutions already optimal over short windows.
+   v11: wide-beam ranking distillation (Dec 8 2026; one seed; dev boards only; code at 45b3b88, where `rank_pairs.py` skips
+   unsolved rows, takes `--exclude-every 0` and any solver's solutions as positives; files `train/data/op4_*`,
+   `train/data/rank_w4k_8x8.*`, `train/models/v11*`, `train/models/v10_eval_rankw4k.json`, `train/data/dev21_*`; runners
+   `train/data/v11_train.sh`, `dev21_run.sh`, report `dev21_report.py`, local). Fresh TRAINING boards: `gen_data boards 8 400
+   2408000000000` -> `op4_boards_8x8.txt` (400 distinct; no repeats with the 3,044 8x8 boards in train/data, train/ext, data).
+   Expert solutions: v10.pt `--amp --blend 0 --W 4000`: 400/400, moves/MD 1.3562 (mean 446.53), 0 retried, 12.0 s/board
+   (80 min), all replayed. Pairs: `rank_pairs.py --model v10.pt --amp --blend 0 --W 1000 --top 4 --exclude-every 0` (34 min):
+   at each depth t of the W=4000 solution, its position s_t vs the best 4 positions of v10's W=1000 layer t. 400 boards ->
+   173,373 records (99.5% of negatives valid); "the better solution's position already scores better than our layer's best at
+   47.3% of depths". train.py holds out boards with id % 10 == 1 (40 boards, 17,218 records); on them v10 already scores s_t
+   better than the layer best at 57.1% of depths (all 400 boards: 47.4%; same under fp32 and amp), so the held-out boards are
+   easier than the rest and 40 boards are a noisy sample.
+   v11 = the exact v10 command (args read back from v10.pt, incl. `--teacher-ens-frac 0.06`, seed 0) plus `--rank
+   rank_w4k_8x8.npz@1 --rank-blend 0`: 68.9 min, ~275 s per 2000 steps; rank_loss 0.442 (first 2000 steps) -> 0.0026 (last),
+   teacher_loss 0.421 -> 0.225 (v10 0.335 -> 0.203). Rank metrics (pair_acc / beats_all / mean_margin), v10 = `--eval-only`
+   with v11's data, teachers and rank file (reproduces v10's logged last eval on all 12 files):
+   | Net | held-out records (40 boards) | all records (mostly training) |
+   |---|---|---|
+   | v10 | 0.606 / 0.576 / -5.30 | 0.514 / 0.482 |
+   | v11 step 2k | 0.728 / 0.599 / -4.22 | |
+   | v11 best eval (16k) | 0.747 / 0.646 / -6.73 | |
+   | v11 30k (end) | 0.725 / 0.620 / -6.70 | 0.973 / 0.962 |
+   (Held-out pair_acc stays at 0.715-0.747 from step 2k on while rank_loss falls 170x: the pairs are memorized, not learned.
+   v5 on DeepCubeA pairs went 0.61 -> 0.95 beats_all on held-out 8x8 records.)
+   Teacher agreement at the end, grand_pairs / child_pairs / child_top1 (DeepCubeA at 4x4-7x7, the 6-net ensemble at 8x8/10x10):
+   | File | v11 | v10 |
+   |---|---|---|
+   | exact 4x4 | 0.913 / 0.925 / 0.883 | 0.918 / 0.937 / 0.896 |
+   | dca_5x5 | 0.877 / 0.907 / 0.899 | 0.889 / 0.917 / 0.916 |
+   | dca_6x6 | 0.906 / 0.921 / 0.900 | 0.918 / 0.932 / 0.917 |
+   | dca_7x7 | 0.900 / 0.904 / 0.881 | 0.911 / 0.918 / 0.901 |
+   | op2_6x6 | 0.897 / 0.911 / 0.890 | 0.901 / 0.921 / 0.909 |
+   | op2_7x7 | 0.870 / 0.890 / 0.864 | 0.892 / 0.910 / 0.889 |
+   | op3_6x6 | 0.895 / 0.914 / 0.896 | 0.916 / 0.928 / 0.911 |
+   | op3_7x7 | 0.877 / 0.904 / 0.882 | 0.893 / 0.914 / 0.894 |
+   | dca_8x8 (ensemble) | 0.939 / 0.950 / 0.854 | 0.952 / 0.964 / 0.877 |
+   | op_8x8 (ensemble) | 0.909 / 0.865 / 0.751 | 0.919 / 0.886 / 0.769 |
+   | op2_8x8 (ensemble) | 0.922 / 0.941 / 0.857 | 0.931 / 0.954 / 0.868 |
+   | 10x10 (ensemble) | 0.849 / 0.857 / 0.700 | 0.861 / 0.866 / 0.722 |
+   Search, single net, `--amp --blend 0`, default retry (4x width); v10 W=1000 / W=4000 = dev18 / dev19. Unsolved = every
+   attempt hit the 3·MD+50 cap (no invalid solutions); all solutions replayed (`dev21_report.py`). moves/MD over each run's
+   solved boards; s/board includes retries:
+   | Set | v11 W=1000: solved (first pass), moves/MD, retried, s/board | v11 W=4000 | v10 W=1000 | v10 W=4000 |
+   |---|---|---|---|---|
+   | dev_6x6 (30) | 30/30 (30), 1.3402, 0, 1.05 | | 30/30, 1.3343, 0, 1.02 | |
+   | dev_7x7 (30) | 30/30 (30), 1.3622, 0, 2.16 | | 30/30, 1.3674, 0, 2.13 | |
+   | dev_8x8 (20) | 8/20 (7), 1.4840, 13, 25.15 | 7/20 (4), 1.4533, 16, 105.40 | 20/20, 1.3888, 0, 4.20 | 20/20, 1.3657, 0, 12.71 |
+   | dev2_8x8 (40) | 24/40 (19), 1.5305, 21, 18.84 | 18/40 (13), 1.5362, 27, 91.05 | 40/40, 1.3809, 0, 3.46 | 40/40, 1.3517, 0, 12.20 |
+   | 8x8 combined (60) | 32/60 (26), 1.5188, 34, 20.94 | 25/60 (17), 1.5130, 43, 95.83 | 60/60, 1.3836, 0, 3.71 | 60/60, 1.3564, 0, 12.37 |
+   | dev_10x10 (10) | 9/10 (8), 1.4195, 2, 40.78 | 10/10 (8), 1.4166, 2, 92.81 | 10/10, 1.4016, 0, 13.23 | 10/10, 1.3907, 0, 41.68 |
+   Shorter / equal / longer over the boards both solved (change in summed moves):
+   | Set | v11 W=1000 vs v10 W=4000 | v11 W=1000 vs v10 W=1000 | v11 W=4000 vs v10 W=4000 | v11 W=4000 vs v11 W=1000 |
+   |---|---|---|---|---|
+   | dev_6x6 | | 5 / 11 / 14 (+0.44%) | | |
+   | dev_7x7 | | 13 / 7 / 10 (-0.38%) | | |
+   | 8x8 combined | 1 / 1 / 30 (+12.17%, 32 boards) | 4 / 1 / 27 (+9.53%, 32) | 3 / 2 / 20 (+11.24%, 25) | 11 / 6 / 5 (-0.70%, 22) |
+   | dev_10x10 | 0 / 1 / 8 (+3.00%, 9) | 1 / 1 / 7 (+1.95%, 9) | 4 / 0 / 6 (+1.86%, 10) | 6 / 1 / 2 (-0.65%, 9) |
+   Takeaway: distilling v10's own W=4000 solutions as same-depth ranking pairs breaks v11 at 8x8, the size the pairs come from:
+   only 26 / 17 of 60 boards solved on the first pass at W=1000 / W=4000 (v10: 60 / 60), 32 / 25 after the 4x retry, and the
+   solved ones are 9.5-12% longer than v10's on the same boards. 6x6/7x7 (no pairs) are unchanged (+0.44% / -0.38%); 10x10 is
+   slightly worse (+2.0% at W=1000, one board unsolved). The key comparison, v11 W=1000 vs v10 W=4000, is +12.2% at 8x8 (1 / 1 /
+   30 on the 32 boards v11 solved) and +3.0% at 10x10. The rank loss is fitted on its training records (beats_all 0.96) but
+   barely generalizes to held-out boards (0.58 -> 0.62), and teacher agreement drops slightly on every file (8x8 grand_pairs
+   -0.010 to -0.013). Wider beam on v11 helps little (-0.7% on boards both widths solved) and solves fewer boards. One seed.

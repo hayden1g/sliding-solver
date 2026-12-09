@@ -1114,3 +1114,45 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    than DeepCubeA's published solutions (5x5-8x8), at 1.2-12 s/board. DeepCubeA's own net in our beam comes within
    +0.03% / +0.37% / +1.07% of them. On the fresh 10x10 report set, v10 is 12.5% shorter than the classical baseline on every
    board both solved (moves/MD 1.385 vs 1.583), and solves the one board the baseline does not.
+8. Transpose symmetry (Dec 9 2026; dev boards only; code at 2e09158; files `train/data/dev22_{v10_w2000,views2,twin,twinback,
+   bestof}_*`, `train/data/*_T.txt`; runner `train/data/dev22_run.sh`, report `dev22_report.py`, local. Other `dev22_*` files in
+   train/data (`dev22_v10_w4000_dev_6x6`, `dev22_dcaens_*`, `dev22_dca_*`, `dev22_run.out`) are from a separate run, not part of
+   this test). Reflecting a board across its main diagonal and relabelling each tile by its reflected goal cell gives a twin with
+   the same optimal distance (goal maps to itself, U<->L, D<->R; checked exhaustively on 3x3). `beam_gpu.py --views 2`: score =
+   mean of the net on a position and on its twin. `train/views.py transpose / back`: write the twins of a board file; map the
+   twins' solutions back, replaying each on the original. Tests in `train/test_beam_options.py`. All runs v10.pt `--amp --blend
+   0`, default retry; plain W=1000 / W=4000 = dev18 / dev19. Best-of = per board the shorter of plain W=1000 on the board and on
+   its twin (`best_of.py`; s/board = the two runs added). Cost = net calls per layer relative to plain W=1000. All boards solved
+   and 0 retried in every run; all solutions replayed on the original boards (`dev22_report.py`).
+   | Run (cost) | 8x8 combined (60): moves/MD, s/board | dev_10x10 (10) | dev_6x6 (30) | dev_7x7 (30) |
+   |---|---|---|---|---|
+   | plain W=1000 (1x) | 1.3836, 3.71 | 1.4016, 13.23 | 1.3343, 1.02 | 1.3674, 2.13 |
+   | twin alone W=1000 (1x) | 1.3872, 3.73 | 1.4054, 13.15 | | |
+   | plain W=2000 (2x) | 1.3686, 6.57 | | | |
+   | views2 W=1000 (2x) | 1.3785, 7.06 | 1.4029, 24.70 | 1.3367, 1.74 | 1.3576, 3.91 |
+   | best-of W=1000 (2x) | 1.3715, 7.44 | 1.3861, 26.38 | | |
+   | plain W=4000 (4x) | 1.3564, 12.37 | 1.3907, 41.68 | | |
+   | views2 W=4000 (8x) | 1.3541, 27.93 | 1.3680, 80.96 | | |
+   (Per set, dev_8x8 / dev2_8x8: plain W=2000 1.3691 / 1.3684; views2 W=1000 1.3846 / 1.3754; best-of 1.3776 / 1.3684; views2
+   W=4000 1.3560 / 1.3532, 24.4 / 29.7 s/board. Mean moves, 60 8x8 boards: views2 W=4000 444.83, plain W=4000 445.57, plain W=2000
+   449.60, best-of 450.53, views2 W=1000 452.83, plain W=1000 454.50; dev_10x10: views2 W=4000 878.8, best-of 890.4, plain W=4000
+   893.4, plain W=1000 900.4, views2 W=1000 901.2.) Shorter / equal / longer (change in summed moves):
+   | Comparison | 8x8 combined | dev_8x8 | dev2_8x8 | dev_10x10 | dev_6x6 | dev_7x7 |
+   |---|---|---|---|---|---|---|
+   | views2 W=1000 vs plain W=1000 | 37 / 2 / 21 (-0.37%) | 12 / 1 / 7 (-0.31%) | 25 / 1 / 14 (-0.40%) | 4 / 0 / 6 (+0.09%) | 8 / 13 / 9 (+0.18%) | 19 / 2 / 9 (-0.72%) |
+   | views2 W=1000 vs plain W=2000 | 18 / 9 / 33 (+0.72%) | 5 / 2 / 13 (+1.13%) | 13 / 7 / 20 (+0.51%) | | | |
+   | twin alone vs plain W=1000 | 25 / 3 / 32 (+0.26%) | 8 / 1 / 11 (+0.46%) | 17 / 2 / 21 (+0.17%) | 4 / 0 / 6 (+0.27%) | | |
+   | best-of vs plain W=1000 | 25 / 35 / 0 (-0.87%) | 8 / 12 / 0 (-0.81%) | 17 / 23 / 0 (-0.90%) | 4 / 6 / 0 (-1.11%) | | |
+   | best-of vs plain W=2000 | 21 / 9 / 30 (+0.21%) | 5 / 5 / 10 (+0.62%) | 16 / 4 / 20 (+0.00%) | | | |
+   | views2 W=1000 vs best-of | 25 / 5 / 30 (+0.51%) | 8 / 1 / 11 (+0.51%) | 17 / 4 / 19 (+0.51%) | 2 / 0 / 8 (+1.21%) | | |
+   | views2 W=4000 vs plain W=4000 | 30 / 7 / 23 (-0.16%) | 14 / 2 / 4 (-0.71%) | 16 / 5 / 19 (+0.11%) | 7 / 0 / 3 (-1.63%) | | |
+   | views2 W=4000 vs plain W=2000 | 40 / 3 / 17 (-1.06%) | 14 / 1 / 5 (-0.95%) | 26 / 2 / 12 (-1.11%) | | | |
+   Takeaway: at 2x the cost of plain W=1000, width is the better use at 8x8: plain W=2000 beats both views2 W=1000 (+0.72%, longer
+   on 33 of 60) and best-of (+0.21%; equal on dev2_8x8). Averaging the two views inside the beam gains little over W=1000 (-0.37%
+   at 8x8, -0.72% at 7x7, +0.18% at 6x6, +0.09% at 10x10) and is 0.5-1.2% behind best-of at the same cost, so the twin's value
+   is as a second independent run, not as a better scorer. The twin alone is as good as the original (+0.26% at 8x8, +0.27% at
+   10x10), as symmetry requires, and differs on most boards (25 / 3 / 32 at 8x8), which is what best-of uses (-0.87% at 8x8, -1.11%
+   at 10x10). On top of width, views2 at W=4000 vs plain W=4000 (2x cost) is -0.16% at 8x8 (30 / 7 / 23) and -1.63% at 10x10
+   (7 / 0 / 3, 10 boards). No plain W=2000 at 10x10 and no plain W=8000, so neither 10x10 gain has an equal-cost width reference.
+   views2 W=4000 on dev2_8x8 took 29.7 s/board vs 24.4 on dev_8x8, while every other run is faster on dev2_8x8, so its time may
+   include other load on the machine. Search results only, no code changed after them.

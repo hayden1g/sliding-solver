@@ -1,10 +1,59 @@
 # sliding-solver — large sliding-puzzle solver workbench
 
-Goal: near-optimal single-tile-move (STM) solutions for 6x6–10x10, measured honestly against
-ground truth where it exists and against lower bounds where it doesn't.
+Goal: near-optimal single-tile-move (STM) solutions for uniformly random 6x6–10x10 boards, measured honestly
+against ground truth where it exists and against the strongest available reference where it doesn't.
 
-This is step 1 of the plan: a verified core, fixed benchmark sets, an exact 4x4 solver, 5x5 ground
-truth, and a strong classical beam-search baseline to beat.
+## Results
+
+Final, report-only evaluation (no tuning or model selection on these boards). Every solution, ours and the
+references', is replayed before it is counted. moves/MD = solution length divided by Manhattan distance
+(lower is better).
+
+| Size | Boards | DeepCubeA (published solutions) | Ours: one network, beam width 4000 | DeepCubeA's network in our beam | Classical beam baseline |
+|---|---|---|---|---|---|
+| 5x5 | 250 | 1.343 | 1.355 (+0.9%), 1.2 s/board | 1.343 (+0.03%) | |
+| 6x6 | 262 | 1.298 | 1.323 (+1.9%), 2.7 s/board | 1.303 (+0.4%) | |
+| 7x7 | 270 | 1.308 | 1.337 (+2.3%), 6.8 s/board | 1.322 (+1.1%) | |
+| 8x8 | 232 | 1.290 | 1.354 (+5.0%), 12 s/board | no 8x8 model | |
+| 10x10 | 50 | none available | 1.385, 39 s/board | no 10x10 model | 1.583 (49/50 solved) |
+
+* DeepCubeA rows: the held-out quarter of dph's public DeepCubeA solve sheet (see External reference data);
+  percentages are our total moves vs DeepCubeA's on the same boards. All boards solved by our solver.
+* 10x10: 50 fresh report-only boards. Ours is 12.5% shorter than the classical beam baseline (W=10000) on every
+  one of the 49 boards both solved, and solves the 50th.
+* DeepCubeA's own network inside our layered beam matches its published solutions at 5x5 and comes within
+  0.4% / 1.1% at 6x6 / 7x7, at 4-8 s per board; its own weighted A* took ~45-60 s per 6x6/7x7 board on the
+  same machine at batch size 4000 (dev-board timing).
+* Our network learned in part from DeepCubeA's network (distilling its ordering at 4x4-7x7, see How it works), and
+  its training positions include DeepCubeA's published solutions from the training split, never the test split.
+* Timings: one AMD Radeon RX 9070 XT, PyTorch (ROCm) on Windows, our beam batching several boards at once.
+
+## How it works
+
+1. **Search**: a GPU layered beam search (`train/beam_gpu.py`). Each layer keeps the best W positions per board
+   by network score, with exact (board, hash) deduplication, a K-move backward "endings" table, and replay of every
+   solution. A board's result never depends on which other boards share its batch.
+2. **Network**: fully convolutional, size-independent: it predicts Manhattan distance plus a learned per-cell
+   "excess" (`train/model.py`), so one set of weights runs on any board size.
+3. **Training signal** (`train/train.py`), in the order it was learned:
+   * Solution-path labels (exact 4x4 optima, DeepCubeA's paths, our own paths). On top of them, one round of training
+     on the positions our own beam visits (re-solving them with a wider beam) took a 3-net ensemble at 8x8 from 1.52
+     to 1.40 moves/MD (dev boards, W=1000).
+   * A 2x2 test (our net / DeepCubeA's net x our beam / DeepCubeA's A*) showed the gap was the network, not the search.
+   * **Ordering-only distillation**: training our net to order two-move neighbourhoods the way DeepCubeA's
+     network does (first 6x6/7x7, later 4x4-7x7), with no value labels at all, beat every label-trained single net
+     it was compared with (by 2.2-3.9% at 6x6-8x8), and the ordering transferred to 8x8, which it never saw.
+   * **Ensemble distillation**: an ensemble of differently trained nets (scale-free mean) beats each of its members
+     at 8x8 and both same-family 3-net ensembles at 8x8/10x10; one student trained to order like that ensemble (v10) matches it at 8x8 at about
+     a sixth of the cost, and the saved compute goes into beam width (v10 at W=4000 beats the ensemble at W=1000).
+4. Full experiment log, including every negative result, with numbers: `CLAUDE.md` (plan items 3-7).
+
+What did not help, or helped little (all measured on dev boards, details in `CLAUDE.md`): 4x network capacity
+(1-3% shorter than single seeds, within the seed spread; a 3-net ensemble at equal time did better); a Bellman
+consistency loss; copying DeepCubeA's values (they overestimate uniform boards); same-depth ranking pairs
+(learned, but did not change search; from a few hundred of our own wide-beam solutions they were memorised and
+broke 8x8); 1-2 move lookahead scoring (width is better at equal cost); polishing short windows (exact windows up
+to 100 moves save 0.1-0.3% on network solutions).
 
 ## Layout
 
@@ -24,7 +73,12 @@ truth, and a strong classical beam-search baseline to beat.
 | `train/best_of.py` | Keeps the shortest valid solution per board across solution files |
 | `train/compare.py` | Board-by-board comparison of two solution files (or against known optimal lengths); replays both |
 | `train/make_data_v1.sh` | v1 data: DeepCubeA train paths + fresh 10x10 baseline/polish paths |
-| `train/model.py`, `train/train.py`, `train/data.py` | Excess-field network (fully convolutional, size-independent inputs) and its training/evaluation |
+| `train/model.py`, `train/train.py`, `train/data.py` | Excess-field network (fully convolutional, size-independent inputs) and its training/evaluation: label losses, teacher distillation (`--teacher`, `--teacher-ens`, `--teacher-mode order`), ranking and consistency losses |
+| `train/beam_gpu.py` | GPU layered beam search: batched boards, network or ensemble scoring (`--agg mean/max/ucb/smean`), width schedule, lookahead scorer, DeepCubeA's network via `dca:` |
+| `train/xsearch.py` | Cross-test: our net in DeepCubeA's weighted A* (needs a local checkout of dph's fork; DeepCubeA's net in our beam is `beam_gpu.py --model dca:`) |
+| `train/onpolicy.py`, `train/endgame_check.py` | On-policy training paths (cut our solutions, re-solve, keep the best) and the cut/profile diagnostics behind them |
+| `train/rank_check.py`, `train/rank_pairs.py` | Would a better solver's position survive our beam? Same-depth ranking pairs |
+| `train/test_*.py` | Regression tests (two independent code reviews' failing inputs, beam options, consistency/teacher code) |
 | `summarize.py` | Re-verifies every solution in Python and writes `results/summary.md` |
 | `data/korf50_5x5.txt` | Korf & Felner's 50 random 24-puzzle instances (optimal lengths in `korf50_5x5_optimal.csv`), converted to our goal convention |
 | `results/` | CSVs with every solution string, logs, summary |
@@ -69,7 +123,7 @@ Windows) run `BIN=build/Release ./run_beam.sh` and `BIN=build/Release ./run_poli
 `beam_baseline <boards> <out.csv> [W=10000] [K=14] [first=0] [count=all]`: W is beam width, K the
 depth of the backward "endings" table.
 
-## Learned heuristic (v0)
+## Learned heuristic
 
 The network predicts distance-to-solved as Manhattan distance plus a learned per-cell "excess" field.
 Inputs are each tile's goal offset, the blank, and wall distances clipped at 4, so one set of weights
@@ -78,11 +132,22 @@ upper-bound labels from polished 6x6/8x8 solutions (overshooting a known solutio
 fully, undershooting lightly). The Korf-Felner 5x5 boards are never trained on and serve as the
 transfer test.
 
+The first version (v0):
+
 ```bash
 BIN=build/Release ./train/make_data.sh          # ~5M exact 4x4 positions + 6x6/8x8 paths (defaults; see script)
 python train/check_data.py train/data/*.bin
 python train/train.py --exact train/data/exact4.bin --upper train/data/path_6x6.bin train/data/path_8x8.bin \
     --steps 60000 --out train/models/v0.pt
+```
+
+The current network (v10) is an ordering-only student: DeepCubeA's network teaches 4x4-7x7 and an ensemble of
+earlier nets (v3 x3, label-trained with on-policy data; v9 x3, ordering-only) teaches 8x8 and 10x10. The exact
+commands for every version are in `CLAUDE.md`; v10 needs the earlier nets and a local checkout of dph's
+DeepCubeA fork. Solving with it:
+
+```bash
+python train/beam_gpu.py boards.txt out.csv --model train/models/v10.pt --amp --blend 0 --W 4000
 ```
 
 Training data and models are not committed (`train/data/`, `train/models/` are gitignored).
@@ -103,6 +168,10 @@ Training data and models are not committed (`train/data/`, `train/models/` are g
   board, no label below MD); a corrupted label is caught.
 * New random boards use `random_board_portable` (identical on every compiler); the benchmark sets keep
   their original generator.
+* Board sets have fixed roles: training seeds, dev seeds (all selection), and report-only sets (DeepCubeA's held-out
+  test split, Korf-50, the 10x10 report set) that are never used to tune or select anything.
+* The GPU beam was independently code-reviewed twice (OpenAI Codex); every concrete finding was fixed and its failing
+  input added as a regression test (`train/test_review.py`, `train/test_review2.py`).
 
 ## External reference data
 

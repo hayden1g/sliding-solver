@@ -428,7 +428,7 @@ def main():
     ap.add_argument("boards")
     ap.add_argument("out")
     ap.add_argument("--model", default=None, help="checkpoint, or comma-separated checkpoints for an ensemble; "
-                                                   "dca:FORKDIR uses DeepCubeA's net from a local fork (4x4-7x7); "
+                                                   "dca:FORKDIR uses DeepCubeA's net from a local fork (4x4-7x7), dca:FILE.pt a released state dict; "
                                                    "lookD:SPEC scores each position by the best of SPEC's scores D moves ahead")
     ap.add_argument("--views", type=int, default=1, choices=[1, 2],
                     help="2 = score each position as the mean over it and its transpose (same distance by symmetry)")

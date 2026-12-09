@@ -18,7 +18,8 @@ expand, repeat until a goal is found). With dca:FORKDIR it should reproduce solv
 passes --time-cap seconds is reported unsolved. Output columns match beam_gpu (id,moves,md,md_lc,seconds,valid,solution);
 every solution is replayed.
 
-load_dca_net(fork, n, device) also lets beam_gpu.py use DeepCubeA's net: --model dca:FORKDIR.
+load_dca_net(fork, n, device) also lets beam_gpu.py use DeepCubeA's net: --model dca:FORKDIR, or
+--model dca:PATH/model_state_dict.pt for a released checkpoint of any size (e.g. Daanbe's 8x8), built from its tensors.
 """
 import argparse
 import csv
@@ -58,9 +59,83 @@ class DCANet(nn.Module):
         return (out.clamp(min=0),)
 
 
+class SDResnet(nn.Module):
+    """DeepCubeA's ResnetModel rebuilt from a state dict alone (sizes read from the tensors), so a released checkpoint
+    with a different width or depth (e.g. Daanbe's 8x8: 10000/2000, six blocks) loads without running its code.
+    Same parameter names as the original, loaded strictly. The first layer on a one-hot input is a sum of one weight
+    column per cell, done as an embedding-bag (no 4096-wide dense input); checked against the dense form at load."""
+
+    def __init__(self, sd):
+        super().__init__()
+        self.bn = "bn1.weight" in sd
+        h1, self.in_dim = sd["fc1.weight"].shape
+        rd = sd["fc2.weight"].shape[0]
+        nb = len({k.split(".")[1] for k in sd if k.startswith("blocks.")})
+        if sd["fc_out.weight"].shape[0] != 1:
+            raise SystemExit("checkpoint is not a cost-to-go net (fc_out is not 1-wide)")
+        self.fc1 = nn.Linear(self.in_dim, h1)
+        self.fc2 = nn.Linear(h1, rd)
+        if self.bn:
+            self.bn1, self.bn2 = nn.BatchNorm1d(h1), nn.BatchNorm1d(rd)
+        self.blocks = nn.ModuleList()
+        for _ in range(nb):
+            layers = [nn.Linear(rd, rd), nn.BatchNorm1d(rd), nn.Linear(rd, rd), nn.BatchNorm1d(rd)] if self.bn \
+                else [nn.Linear(rd, rd), nn.Linear(rd, rd)]
+            self.blocks.append(nn.ModuleList(layers))
+        self.fc_out = nn.Linear(rd, 1)
+        self.load_state_dict(sd, strict=True)
+        self.cells = int(round(self.in_dim ** 0.5))
+        self.register_buffer("emb", self.fc1.weight.detach().t().contiguous(), persistent=False)
+        self.register_buffer("offs", torch.arange(self.cells) * self.cells, persistent=False)
+        self.bag = True
+
+    def first(self, x):
+        if self.bag:
+            return nn.functional.embedding_bag(x + self.offs, self.emb, mode="sum") + self.fc1.bias
+        return self.fc1(nn.functional.one_hot(x, self.cells).float().view(-1, self.in_dim))
+
+    def check_bag(self):
+        """Use the embedding-bag first layer only if this device runs it and it matches the dense form."""
+        dev = self.emb.device
+        x = torch.stack([torch.randperm(self.cells, device=dev) for _ in range(8)])
+        try:
+            self.bag = True
+            a = self.first(x)
+            self.bag = False
+            b = self.first(x)
+            self.bag = bool((a - b).abs().max() <= 1e-3 * (1 + b.abs().max()))
+        except Exception:
+            self.bag = False
+        return self.bag
+
+    def forward(self, x):
+        x = self.first(x.long())
+        x = torch.relu(self.bn1(x) if self.bn else x)
+        x = self.fc2(x)
+        x = torch.relu(self.bn2(x) if self.bn else x)
+        for b in self.blocks:
+            r = x
+            if self.bn:
+                x = b[3](b[2](torch.relu(b[1](b[0](x)))))
+            else:
+                x = b[1](torch.relu(b[0](x)))
+            x = torch.relu(x + r)
+        return self.fc_out(x)
+
+
 def load_dca_net(fork, n, device):
+    """fork: a DeepCubeA fork checkout (its code builds the 4x4-7x7 nets), or a model_state_dict.pt file (any size;
+    built from the tensors by SDResnet, none of the release's code is run)."""
+    if os.path.isfile(fork):
+        sd = torch.load(fork, map_location="cpu", weights_only=True)
+        sd = {re.sub(r"^module\.", "", k): v for k, v in sd.items()}
+        if sd["fc1.weight"].shape[1] != n ** 4:
+            raise SystemExit(f"{fork}: input size {sd['fc1.weight'].shape[1]} is not a {n}x{n} one-hot board ({n ** 4})")
+        model = SDResnet(sd).to(device).eval()
+        model.check_bag()
+        return DCANet(model, n).eval()
     if n not in PUZZLE_DIR:
-        raise SystemExit(f"DeepCubeA fork has no {n}x{n} model (4x4-7x7 only)")
+        raise SystemExit(f"DeepCubeA fork has no {n}x{n} model (4x4-7x7 only); pass a model_state_dict.pt file instead")
     NPuzzle, _ = _fork_imports(fork)
     model = NPuzzle(n).get_nnet_model()
     path = os.path.join(os.path.abspath(fork), "saved_models", PUZZLE_DIR[n], "current", "model_state_dict.pt")

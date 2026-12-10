@@ -49,7 +49,9 @@ together. With probability --layers-share a step adds a batch of --bs // M recor
 loss over every pair of a record that the teacher orders by more than --layers-gap moves (weight w). Only for a
 teacher whose values are coherent across a layer (Daanbe's 8x8 net: correlation 0.9992 with remaining moves along
 solutions; the released 7x7 net: 0.94, which is why copying its values hurt). Records of boards with id % 10 == 1 are
-held out; evals report layer_pairs (pairs ordered as the teacher) and layer_top (overlap of the best quarter).
+held out; evals report layer_pairs (pairs ordered as the teacher), layer_top (overlap of the best quarter) and
+train_layer_pairs (layer_pairs on training records). --layers-sub K trains on a fresh random K of each drawn record's
+M positions (large records, less to memorize); --layers-each draws every file independently.
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -190,9 +192,18 @@ class LayerSource:
         print(f"layer {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.cells):,} records x {self.m}, "
               f"val {len(k):,}, weight {w}")
 
-    def batch(self, recs, gen):
-        i = torch.randint(0, len(self.cells), (recs,), device=self.cells.device, generator=gen)
-        return self.cells[i], self.t[i]
+    def batch(self, recs, gen, sub=0):
+        """recs random training records; with 0 < sub < M, a fresh random sub of each record's M positions."""
+        dev = self.cells.device
+        i = torch.randint(0, len(self.cells), (recs,), device=dev, generator=gen)
+        if not sub or sub >= self.m:
+            return self.cells[i], self.t[i]
+        j = torch.rand(recs, self.m, device=dev, generator=gen).argsort(1)[:, :sub]
+        return self.cells[i[:, None], j], self.t[i[:, None], j]
+
+    def train_sample(self, cap=1000):
+        k = torch.linspace(0, len(self.cells) - 1, min(cap, len(self.cells)), device=self.cells.device).long()
+        return self.cells[k], self.t[k]
 
 
 def layer_scores(net, cells, n, bs=256):
@@ -373,8 +384,10 @@ def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=No
     for L in (layers or []):
         if len(L.vcells):
             with torch.no_grad():
-                m[f"layers_{L.n}x{L.n}_{os.path.splitext(os.path.basename(L.path))[0]}"] = \
-                    layer_agreement(layer_scores(net, L.vcells, L.n), L.vt, layers_gap)
+                d = layer_agreement(layer_scores(net, L.vcells, L.n, bs=64), L.vt, layers_gap)
+                tc, tt = L.train_sample()   # the same on training records: a gap to held-out = memorized records
+                d["train_layer_pairs"] = layer_agreement(layer_scores(net, tc, L.n, bs=64), tt, layers_gap)["layer_pairs"]
+                m[f"layers_{L.n}x{L.n}_{os.path.splitext(os.path.basename(L.path))[0]}"] = d
     if korf is not None:
         cells, opt, mdlc = korf
         p = predict(net, cells, 5, device)
@@ -420,6 +433,11 @@ def main():
                     help="SIZE=PATH/model_state_dict.pt: a released DeepCubeA-style checkpoint as that size's teacher")
     ap.add_argument("--layers", nargs="*", default=[], help="same-layer sets from layers.py, FILE.npz@weight")
     ap.add_argument("--layers-share", type=float, default=0.5, help="probability that a step adds a layer-set batch")
+    ap.add_argument("--layers-sub", type=int, default=0,
+                    help="train on a fresh random subset of this many positions of each drawn record (0 = all M)")
+    ap.add_argument("--layers-each", action="store_true",
+                    help="each --layers file is drawn independently with probability --layers-share (default: one "
+                         "file, picked at random, per layer step)")
     ap.add_argument("--layers-gap", type=float, default=2.0, help="teacher gap (moves) for a same-layer pair to count")
     ap.add_argument("--rank", nargs="*", default=[], help="ranking pair files from rank_pairs.py, FILE.npz@weight")
     ap.add_argument("--rank-share", type=float, default=0.5, help="probability that a step adds a ranking batch")
@@ -517,7 +535,7 @@ def main():
     rng = np.random.default_rng(args.seed)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     log = []
-    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0; run_lay = 0.0; n_lay = 0
+    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0; run_lay = 0.0; n_lay = 0; lay_by = {}
     for step in range(1, args.steps + 1):
         s = sources[rng.choice(len(sources), p=probs)]
         cells, y = s.batch(args.bs, gen)
@@ -575,13 +593,21 @@ def main():
             lr_ = (lr_ * rv).sum() / rv.sum().clamp(min=1)
             loss = loss + r.w * lr_
         ll = None
-        if layers and rng.random() < args.layers_share:
-            L = layers[rng.integers(len(layers))]
-            lcells, ltea = L.batch(max(1, args.bs // L.m), gen)
+        if layers and args.layers_each:
+            drawn = [L for L in layers if rng.random() < args.layers_share]
+        elif layers and rng.random() < args.layers_share:
+            drawn = [layers[rng.integers(len(layers))]]
+        else:
+            drawn = []
+        for L in drawn:
+            k = min(L.m, args.layers_sub) if args.layers_sub else L.m
+            lcells, ltea = L.batch(max(1, args.bs // k), gen, args.layers_sub)
             hl = layer_scores(net, lcells, L.n, bs=len(lcells))
-            ll, _ = order_pairs_loss(hl, ltea, torch.ones_like(ltea, dtype=torch.bool), tau=args.teacher_tau,
+            l1, _ = order_pairs_loss(hl, ltea, torch.ones_like(ltea, dtype=torch.bool), tau=args.teacher_tau,
                                      gap=args.layers_gap)
-            loss = loss + L.w * ll
+            loss = loss + L.w * l1
+            ll = l1 if ll is None else ll + l1
+            lay_by[L.path] = lay_by.get(L.path, [0.0, 0]); lay_by[L.path][0] += l1.item(); lay_by[L.path][1] += 1
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
@@ -610,6 +636,9 @@ def main():
                 m["teacher_loss"] = run_teach / max(1, n_teach)
             if layers:
                 m["layers_loss"] = run_lay / max(1, n_lay)
+                for q, (sm, c) in lay_by.items():
+                    m["layers_loss_" + os.path.splitext(os.path.basename(q))[0]] = sm / max(1, c)
+                lay_by = {}
             run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0; run_lay = 0.0; n_lay = 0
             log.append(m)
             print(json.dumps(m))

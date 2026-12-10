@@ -290,4 +290,33 @@ r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps"
 assert r.returncode == 0, r.stderr[-3000:]
 assert json.load(open(o.replace(".pt", "_log.json")))[-1]["layers_loss"] > 0
 print("7. build --life (network teacher and --teacher life), life report, training on a lifetime file: ok")
+
+# 8 ---------------------------------------------------------------------------------------------------------------
+L = tr.LayerSource(npz, "cpu", 1.0)
+g8 = torch.Generator().manual_seed(5)
+c8, t8 = L.batch(50, g8, sub=3)
+assert c8.shape == (50, 3, N) and t8.shape == (50, 3)
+recs = {tuple(map(tuple, r.tolist())): L.t[i] for i, r in enumerate(L.cells)}
+allpos = {}
+for i in range(len(L.cells)):
+    for j in range(L.m):
+        allpos.setdefault(tuple(L.cells[i, j].tolist()), set()).add(round(float(L.t[i, j]), 4))
+for i in range(50):
+    rows = [tuple(x) for x in c8[i].tolist()]
+    assert len(set(rows)) == 3                                    # distinct positions of one record
+    assert all(round(float(t8[i, k]), 4) in allpos[rows[k]] for k in range(3))   # each with its own label
+    assert any(all(r in {tuple(x) for x in rec.tolist()} for r in rows) for rec in L.cells)
+ca, ta = L.batch(7, torch.Generator().manual_seed(1))
+cb, tb = L.batch(7, torch.Generator().manual_seed(1), sub=0)
+assert torch.equal(ca, cb) and ca.shape == (7, L.m, N)
+o = os.path.join(tmp, "each.pt")
+r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps", "6", "--eval-every", "6", "--bs", "32",
+                    "--ch", "8", "--blocks", "1", "--device", "cpu", "--label-weight", "0", "--layers", npz, npz4 + "@0.25",
+                    "--layers-share", "1", "--layers-each", "--layers-sub", "4", "--layers-gap", "0.5", "--out", o],
+                   capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+m = json.load(open(o.replace(".pt", "_log.json")))[-1]
+assert m["layers_loss_lay"] > 0 and m["layers_loss_life_l"] > 0, m      # both files drawn, logged separately
+assert "train_layer_pairs" in m["layers_4x4_lay"], m
+print("8. --layers-sub (distinct positions of one record, own labels), --layers-each, per-file losses: ok")
 print("all passed")

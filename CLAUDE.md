@@ -1188,3 +1188,31 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    v10's time per board: a 109M-param FC net vs v10's conv net). As at 6x6/7x7, the gap to DeepCubeA at 8x8 is the net, not
    the search. The transpose view adds nothing at 8x8 with this net (-0.12% at W=1000, -0.01% at W=4000, at 2x the cost).
    40 TRAIN-split boards only, chosen for their published solutions; not a head-to-head on the test split.
+10. Daanbe width curve (Dec 9 2026; same 40 DeepCubeA 8x8 TRAIN-split boards as item 9, ids 0-39, mean MD 328.5; the test split
+   untouched; code at f16d710; files `train/data/dev24_*`; runner `dev24_run.sh`, report `dev24_report.py`, local). `--model
+   dca:FILE.pt --blend 0`, default K and retry, single view, W=8000 and W=16000. The first W=8000 batch (12 boards) took 96.9
+   s/board, projecting ~2.2 h for W=16000 (under the 3 h limit), so both widths ran on all 40 boards: 65 min and 2.14 h. All
+   solved, 0 retried; every solution, ours and the published ones, replayed (`dev24_report.py` via `compare.replay`).
+   W=1000 / W=4000 / v10 = item 9's runs. vs published as in item 9.
+   | Run | solved | mean moves | moves/MD | s/board | vs published: moves/board, change | shorter / equal / longer |
+   |---|---|---|---|---|---|---|
+   | published (DeepCubeA sheet) | 40/40 | 428.18 | 1.3035 | | | |
+   | Daanbe W=1000 (item 9) | 40/40 | 428.32 | 1.3040 | 14.3 | +0.15 (+0.04%) | 7 / 28 / 5 |
+   | Daanbe W=4000 (item 9) | 40/40 | 423.77 | 1.2901 | 51.8 | -4.40 (-1.03%) | 32 / 5 / 3 |
+   | Daanbe W=8000 | 40/40 | 422.07 | 1.2850 | 97.6 | -6.10 (-1.42%) | 37 / 2 / 1 |
+   | Daanbe W=16000 | 40/40 | 420.88 | 1.2813 | 192.8 | -7.30 (-1.70%) | 37 / 1 / 2 |
+   | v10 W=4000 `--amp` (optimistic, see item 9) | 40/40 | 451.77 | 1.3754 | 12.4 | +23.60 (+5.51%) | 0 / 0 / 40 |
+   Between widths, shorter / equal / longer (change in summed moves; moves/board):
+   | Comparison | boards | result |
+   |---|---|---|
+   | W=8000 vs W=4000 | 40 | 21 / 17 / 2 (-0.40%; -1.70) |
+   | W=16000 vs W=4000 | 40 | 27 / 10 / 3 (-0.68%; -2.90) |
+   | W=16000 vs W=8000 | 40 | 18 / 17 / 5 (-0.28%; -1.20) |
+   | W=4000 vs W=1000 (item 9) | 40 | 31 / 7 / 2 (-1.06%; -4.55) |
+   Caveats: item 9's runs used the embedding-bag first layer, these the dense one (same function up to rounding), so the
+   comparisons with W=1000 / W=4000, in moves and in time, also cross that change. `train/beam_gpu.py` had uncommitted edits
+   from other work when the W=16000 run started (`record_every`, active only with `record_top`, which is off here), so the search
+   code it ran is the committed one.
+   Takeaway: width still pays, at a falling rate: each doubling past W=4000 costs ~1.9-2x the time and saves 0.40%, then
+   0.28%. At W=16000 the solutions are 1.70% shorter than DeepCubeA's published ones (37 of 40 boards), at 3.2 min per board;
+   W=4000 already gets 4.40 of those 7.30 moves at 52 s. 40 TRAIN-split boards only; not a head-to-head on the test split.

@@ -156,6 +156,7 @@ class Searcher:
         self.heuristic, self.seen_layers = heuristic, seen_layers
         self.record_cutoffs = False  # if True, solve_batch keeps per-layer score cutoffs in self.cutoffs
         self.record_top = 0          # if > 0, solve_batch keeps each layer's best record_top positions per board in self.tops
+        self.record_every = 1        # with record_top: only depths that are multiples of this (None for the others)
         self.amp, self.blend, self.chunk = amp and device == "cuda", blend, chunk
         g = torch.Generator().manual_seed(seed + n)
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
@@ -392,8 +393,11 @@ class Searcher:
             keep = rank < wb[bs]
             sel = o[keep]
             if self.record_top:
-                tk = keep & (rank < self.record_top)
-                self.tops.append((bs[tk].cpu(), ch[o[tk]].cpu()))
+                if (g + 1) % self.record_every == 0:
+                    tk = keep & (rank < self.record_top)
+                    self.tops.append((bs[tk].cpu(), ch[o[tk]].cpu()))
+                else:
+                    self.tops.append(None)   # depth not recorded (record_every)
             if self.record_cutoffs:
                 cut = torch.full((B,), float("inf"), device=dev)
                 cut.scatter_reduce_(0, bs[keep], s[o][keep].float(), reduce="amax", include_self=False)

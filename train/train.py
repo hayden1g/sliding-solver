@@ -40,6 +40,16 @@ no model (8x8 and up). Order mode only: within each scoring call every member is
 averaged (the same scale-free mean as beam_gpu --agg smean), so ordering-only and labelled nets can be mixed; the
 mean is then multiplied by the std of Manhattan distance over the call, so the order loss's 0.5 gap and tau stay
 roughly in moves (in z-units no two-move pair at 8x8/10x10 clears the gap).
+Released checkpoints as teachers (--teacher-file SIZE=PATH/model_state_dict.pt ...): a DeepCubeA-style net of any size
+built from its state dict (xsearch.SDResnet), e.g. Daanbe's 8x8; used exactly like --teacher for that size.
+Layer sets (--layers FILE.npz@w, from layers.py): records of M positions from ONE beam layer of one board, with a
+teacher's value for each. The two-move order loss only ever compares positions up to four moves apart, but a beam
+ranks a whole layer, whose positions come from different subtrees; nothing in that loss ties far-apart positions
+together. With probability --layers-share a step adds a batch of --bs // M records and the same pairwise logistic
+loss over every pair of a record that the teacher orders by more than --layers-gap moves (weight w). Only for a
+teacher whose values are coherent across a layer (Daanbe's 8x8 net: correlation 0.9992 with remaining moves along
+solutions; the released 7x7 net: 0.94, which is why copying its values hurt). Records of boards with id % 10 == 1 are
+held out; evals report layer_pairs (pairs ordered as the teacher) and layer_top (overlap of the best quarter).
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -161,6 +171,53 @@ class RankSource:
         return self.pos[i], self.neg[i], self.valid[i]
 
 
+class LayerSource:
+    """Same-layer records from layers.py: cells (R, M, N), teacher values t (R, M), board (R,)."""
+
+    def __init__(self, path, device, w, val_cap=2000):
+        z = np.load(path)
+        self.path, self.n, self.w = path, int(z["n"]), w
+        va = z["board"] % 10 == 1
+        to = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(device)  # noqa: E731
+        self.cells, self.t = to(z["cells"][~va]), to(z["t"][~va]).float()
+        k = np.nonzero(va)[0]
+        if len(k) > val_cap:
+            k = k[np.linspace(0, len(k) - 1, val_cap).astype(np.int64)]
+        self.vcells, self.vt = to(z["cells"][k]), to(z["t"][k]).float()
+        if z["cells"].ndim != 3 or len(self.cells) == 0:
+            sys.exit(f"layer file {path}: no training records (empty file, or every record is a validation board)")
+        self.m = self.cells.shape[1]
+        print(f"layer {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.cells):,} records x {self.m}, "
+              f"val {len(k):,}, weight {w}")
+
+    def batch(self, recs, gen):
+        i = torch.randint(0, len(self.cells), (recs,), device=self.cells.device, generator=gen)
+        return self.cells[i], self.t[i]
+
+
+def layer_scores(net, cells, n, bs=256):
+    """net's value for every position of (R, M, N) records -> (R, M)."""
+    R, M, N = cells.shape
+    out = [net(cells[i:i + bs].reshape(-1, N), n)[0].float().view(-1, M) for i in range(0, R, bs)]
+    return torch.cat(out) if out else torch.zeros(0, M, device=cells.device)
+
+
+def layer_agreement(h, t, gap):
+    """h, t: (R, M) scores of a net and the teacher on same-layer records. layer_pairs: share of the pairs the teacher
+    orders by more than gap that the net orders the same way; layer_top: mean overlap of the net's best M // 4 of a
+    record with the teacher's best M // 4 (both NaN when there is nothing to compare)."""
+    if h.numel() == 0:
+        return {"layer_pairs": float("nan"), "layer_top": float("nan")}
+    dt = t[:, :, None] - t[:, None, :]
+    dh = h[:, :, None] - h[:, None, :]
+    v = dt < -gap
+    k = max(1, h.shape[1] // 4)
+    a = torch.zeros_like(h, dtype=torch.bool).scatter_(1, h.topk(k, dim=1, largest=False).indices, True)
+    b = torch.zeros_like(t, dtype=torch.bool).scatter_(1, t.topk(k, dim=1, largest=False).indices, True)
+    return {"layer_pairs": float((dh[v] < 0).float().mean()) if v.any() else float("nan"),
+            "layer_top": float((a & b).sum(1).float().mean() / k)}
+
+
 def rank_margins(net, pos, neg, valid, n, blend):
     """score(pos) - score(neg) for every (record, negative); NaN where the negative is invalid."""
     R, T, N = neg.shape
@@ -263,7 +320,7 @@ def grand_agreement(net, teacher, cells, n):
     return order_pairs_loss(hn, ht, gok)[1]
 
 
-def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=None):
+def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=None, layers=None, layers_gap=2.0):
     net.eval()
     m = {}
     for s in sources:
@@ -313,6 +370,11 @@ def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=No
         best = torch.where(ok, d, torch.full_like(d, -float("inf"))).max(1).values  # vs the hardest valid negative
         m[tag] = {"pair_acc": float((dv < 0).float().mean()), "beats_all": float((best < 0).float().mean()),
                   "mean_margin": float(dv.mean())}
+    for L in (layers or []):
+        if len(L.vcells):
+            with torch.no_grad():
+                m[f"layers_{L.n}x{L.n}_{os.path.splitext(os.path.basename(L.path))[0]}"] = \
+                    layer_agreement(layer_scores(net, L.vcells, L.n), L.vt, layers_gap)
     if korf is not None:
         cells, opt, mdlc = korf
         p = predict(net, cells, 5, device)
@@ -354,6 +416,11 @@ def main():
                     help="value: copy the teacher's cost-to-go; order: only its ordering of two-move neighbourhoods")
     ap.add_argument("--teacher-frac", type=float, default=0.25, help="order mode: fraction of a batch used")
     ap.add_argument("--teacher-tau", type=float, default=1.0, help="order mode: logistic temperature, in moves")
+    ap.add_argument("--teacher-file", nargs="*", default=[],
+                    help="SIZE=PATH/model_state_dict.pt: a released DeepCubeA-style checkpoint as that size's teacher")
+    ap.add_argument("--layers", nargs="*", default=[], help="same-layer sets from layers.py, FILE.npz@weight")
+    ap.add_argument("--layers-share", type=float, default=0.5, help="probability that a step adds a layer-set batch")
+    ap.add_argument("--layers-gap", type=float, default=2.0, help="teacher gap (moves) for a same-layer pair to count")
     ap.add_argument("--rank", nargs="*", default=[], help="ranking pair files from rank_pairs.py, FILE.npz@weight")
     ap.add_argument("--rank-share", type=float, default=0.5, help="probability that a step adds a ranking batch")
     ap.add_argument("--rank-margin", type=float, default=1.0)
@@ -377,6 +444,8 @@ def main():
     sources = [Source(p, "exact", device) for p in args.exact] + \
               [Source(q, "upper", device, under=w) for q, w in map(split_w, args.upper)]
     rank = [RankSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0), args.rank)]
+    layers = [LayerSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0),
+                                                        args.layers)]
     teachers = {}
     ens_sizes = set()
     if args.teacher_ens:
@@ -405,6 +474,16 @@ def main():
         print(f"teacher: DeepCubeA net for sizes {sorted(teachers)}, mode {args.teacher_mode}, weight "
               f"{args.teacher_weight}" + (f", off-path {args.teacher_offpath}" if args.teacher_mode == "value" else
                                          f", frac {args.teacher_frac}, tau {args.teacher_tau}"))
+    for spec in args.teacher_file:
+        tn, path = spec.split("=", 1)
+        tn = int(tn)
+        if tn in teachers:
+            sys.exit(f"size {tn} has two teachers (--teacher-file overlaps --teacher-sizes or --teacher-ens-sizes)")
+        from xsearch import load_dca_net
+        teachers[tn] = load_dca_net(path, tn, device)
+        for q in teachers[tn].parameters():
+            q.requires_grad_(False)
+        print(f"teacher: state-dict net {path} for size {tn}, mode {args.teacher_mode}")
     if not sources:
         sys.exit("no data: pass --exact and/or --upper")
     ex = [s for s in sources if s.kind == "exact"]
@@ -421,7 +500,8 @@ def main():
 
     if args.eval_only:
         from model import load
-        print(json.dumps(evaluate(load(args.eval_only, device), sources, korf, device, rank, args.rank_blend, teachers)))
+        print(json.dumps(evaluate(load(args.eval_only, device), sources, korf, device, rank, args.rank_blend, teachers, layers,
+                                  args.layers_gap)))
         return
     net = ExcessNet(args.ch, args.blocks).to(device)
     print(f"params: {sum(p.numel() for p in net.parameters()):,}")
@@ -437,7 +517,7 @@ def main():
     rng = np.random.default_rng(args.seed)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     log = []
-    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0
+    t0 = time.time(); run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0; run_lay = 0.0; n_lay = 0
     for step in range(1, args.steps + 1):
         s = sources[rng.choice(len(sources), p=probs)]
         cells, y = s.batch(args.bs, gen)
@@ -494,6 +574,14 @@ def main():
             lr_ = F.softplus(torch.nan_to_num(d, nan=-1e4) + args.rank_margin)
             lr_ = (lr_ * rv).sum() / rv.sum().clamp(min=1)
             loss = loss + r.w * lr_
+        ll = None
+        if layers and rng.random() < args.layers_share:
+            L = layers[rng.integers(len(layers))]
+            lcells, ltea = L.batch(max(1, args.bs // L.m), gen)
+            hl = layer_scores(net, lcells, L.n, bs=len(lcells))
+            ll, _ = order_pairs_loss(hl, ltea, torch.ones_like(ltea, dtype=torch.bool), tau=args.teacher_tau,
+                                     gap=args.layers_gap)
+            loss = loss + L.w * ll
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
@@ -509,8 +597,10 @@ def main():
             run_rank += lr_.item(); n_rank += 1
         if lt is not None:
             run_teach += lt.item(); n_teach += 1
+        if ll is not None:
+            run_lay += ll.item(); n_lay += 1
         if step % args.eval_every == 0 or step == args.steps:
-            m = evaluate(net, sources, korf, device, rank, args.rank_blend, teachers)
+            m = evaluate(net, sources, korf, device, rank, args.rank_blend, teachers, layers, args.layers_gap)
             m["step"] = step; m["loss"] = run_loss / args.eval_every; m["sec"] = round(time.time() - t0, 1)
             if ema is not None:
                 m["cons_loss"] = run_cons / max(1, n_cons)
@@ -518,7 +608,9 @@ def main():
                 m["rank_loss"] = run_rank / max(1, n_rank)
             if teachers:
                 m["teacher_loss"] = run_teach / max(1, n_teach)
-            run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0
+            if layers:
+                m["layers_loss"] = run_lay / max(1, n_lay)
+            run_loss = 0.0; run_cons = 0.0; n_cons = 0; run_rank = 0.0; n_rank = 0; run_teach = 0.0; n_teach = 0; run_lay = 0.0; n_lay = 0
             log.append(m)
             print(json.dumps(m))
             ck = {"cfg": net.cfg, "state": net.state_dict(), "args": vars(args), "metrics": m}

@@ -161,7 +161,8 @@ class Searcher:
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
         idx = torch.arange(self.N, device=device)
         self.r, self.c = idx // n, idx % n
-        self.goal = torch.tensor(list(range(1, self.N)) + [0], dtype=torch.uint8, device=device)
+        self.dt = torch.uint8 if self.N <= 256 else torch.int16  # tiles above 255 past 16x16
+        self.goal = torch.tensor(list(range(1, self.N)) + [0], dtype=self.dt, device=device)
         self._build_endings(K)
 
     # ---------- basics ----------
@@ -319,7 +320,7 @@ class Searcher:
         Width schedule: with W2 set, a board's beam is W wide until layer round(switch * est) and W2 after it,
         where est is the network's estimate of the board's solution length (1.3 * MD for md2)."""
         dev, B = self.dev, len(boards)
-        cells = torch.tensor(boards, dtype=torch.uint8, device=dev)
+        cells = torch.tensor(boards, dtype=self.dt, device=dev)
         z = (cells == 0).nonzero()[:, 1]
         prev = torch.full((B,), -1, dtype=torch.long, device=dev)
         h = self.hash(cells)

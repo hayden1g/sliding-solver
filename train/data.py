@@ -37,7 +37,7 @@ def read_boards_txt(path):
             parts = line.split("/")
             n = len(parts)
             rows.append([int(x) for p in parts for x in p.split()])
-    return n, np.array(rows, dtype=np.uint8)
+    return n, np.array(rows, dtype=np.uint8 if n * n <= 256 else np.int16)  # int16 past 16x16 (tiles > 255)
 
 
 def split_by_board(d, val_mod=20, val_rem=0):

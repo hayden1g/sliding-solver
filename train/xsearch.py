@@ -132,7 +132,7 @@ def load_dca_net(fork, n, device):
         if sd["fc1.weight"].shape[1] != n ** 4:
             raise SystemExit(f"{fork}: input size {sd['fc1.weight'].shape[1]} is not a {n}x{n} one-hot board ({n ** 4})")
         model = SDResnet(sd).to(device).eval()
-        model.check_bag()
+        model.bag = False  # dense first layer: faster than the embedding-bag on the RX 9070 XT (97k vs 82k positions/s, CLAUDE.md item 9)
         return DCANet(model, n).eval()
     if n not in PUZZLE_DIR:
         raise SystemExit(f"DeepCubeA fork has no {n}x{n} model (4x4-7x7 only); pass a model_state_dict.pt file instead")

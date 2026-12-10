@@ -157,6 +157,7 @@ class Searcher:
         self.record_cutoffs = False  # if True, solve_batch keeps per-layer score cutoffs in self.cutoffs
         self.record_top = 0          # if > 0, solve_batch keeps each layer's best record_top positions per board in self.tops
         self.record_every = 1        # with record_top: only depths that are multiples of this (None for the others)
+        self.keep_links = False      # if True, solve_batch keeps every layer's (parent, child, board) links in self.links
         self.amp, self.blend, self.chunk = amp and device == "cuda", blend, chunk
         g = torch.Generator().manual_seed(seed + n)
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
@@ -346,6 +347,8 @@ class Searcher:
         layers = []          # per layer: (parent index into previous stored layer, move), on CPU
         self.cutoffs = []    # per layer (depth g+1): worst kept score per board, inf where the board kept none
         self.tops = []       # per layer (depth g+1): (board ids, cells) of each board's best record_top kept positions
+        self.links = []      # per layer (keep_links): (parent index in the previous layer, child index in this layer)
+                             # for every parent that generated a kept position, and the kept positions' board ids
         recent = [(bid, h)]  # (board ids, hashes) of the last seen_layers stored layers
         g = 0
         while True:
@@ -363,8 +366,12 @@ class Searcher:
             hb, bb = hh[order], cb[order]
             keep = torch.ones_like(hb, dtype=torch.bool)
             keep[1:] = (hb[1:] != hb[:-1]) | (bb[1:] != bb[:-1])
+            if self.keep_links:  # every generated child (duplicates included): its group and its parent
+                lk_grp = torch.cumsum(keep, 0) - 1
+                lk_par = idx[par[order]]
             order = order[keep]
-            order = order[~self._seen_before(cb[order], hh[order], recent, kmul)]
+            fresh = ~self._seen_before(cb[order], hh[order], recent, kmul)
+            order = order[fresh]
             if len(order) == 0:
                 break
             ch, nz, z0, hh, par, mv, cb = ch[order], nz[order], z0[order], hh[order], par[order], mv[order], cb[order]
@@ -403,6 +410,18 @@ class Searcher:
                 cut.scatter_reduce_(0, bs[keep], s[o][keep].float(), reduce="amax", include_self=False)
                 self.cutoffs.append(cut.cpu())
             layers.append((idx[par[sel]].to(torch.int32).cpu(), mv[sel].to(torch.int8).cpu()))
+            if self.keep_links:
+                # a kept position reached from several parents in this layer is one state: the dedup keeps one copy,
+                # but every parent that generated it has it as a child (else a parent whose only good child was also
+                # reached another way would look like a dead end)
+                ridx = torch.where(fresh, torch.cumsum(fresh, 0) - 1, torch.full_like(lk_grp[:len(fresh)], -1))
+                newi = torch.full((len(hh),), -1, dtype=torch.long, device=dev)
+                newi[sel] = torch.arange(len(sel), device=dev)
+                r = ridx[lk_grp]
+                j = torch.where(r >= 0, newi[r.clamp(min=0)], torch.full_like(r, -1))
+                okl = j >= 0
+                self.links.append((lk_par[okl].to(torch.int32).cpu(), j[okl].to(torch.int32).cpu(),
+                                   cb[sel].to(torch.int32).cpu()))
             cells, z, prev, h, bid = ch[sel], nz[sel], z0[sel], hh[sel], cb[sel]
             recent.append((bid, h))
             if len(recent) > self.seen_layers:

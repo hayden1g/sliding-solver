@@ -5,6 +5,10 @@
 3. layer_agreement: 1 for the teacher itself, 0 for its negation, NaN without comparable pairs; agree runs
 4. train.py with --layers and --teacher-file: runs, reports layer metrics and layers_loss; the layer loss alone
    (label weight 0, no other teacher) raises layer_pairs on held-out boards
+5. keep_links: the links are exactly the (parent, child) pairs of consecutive layers that are one move apart on the
+   same board, including parents whose child was kept as another parent's copy; the search itself is unchanged
+6. lifetimes: equal to a direct recursion over the links, with the cap and the end-of-search rule
+7. build --life with a network teacher and with --teacher life; the life report; training on a lifetime file
 """
 import json
 import os
@@ -184,4 +188,106 @@ assert r.returncode == 0, r.stderr[-3000:]
 m = json.load(open(o.replace(".pt", "_log.json")))[-1]
 assert not any(k.startswith("layers") for k in m), m
 print(f"4. train.py --layers / --teacher-file: ok (held-out layer_pairs {runs[2]:.3f} -> {runs[400]:.3f})")
+
+# 5 ---------------------------------------------------------------------------------------------------------------
+import layers as ly  # noqa: E402
+S = bg.Searcher(n, "cpu", None, "md2", K=4)
+S.record_top = 30
+plain = S.solve_batch(boards[:4], 30, caps)
+S.keep_links = True
+assert S.solve_batch(boards[:4], 30, caps) == plain            # recording links does not change the search
+links, tops = S.links, S.tops
+assert len(links) == len(tops) > 6
+
+
+def neighbours(P, Cc):
+    """(len(P), len(Cc)) bool: Cc[j] is one move from P[i]."""
+    diff = P[:, None, :] != Cc[None, :, :]
+    two = diff.sum(2) == 2
+    zp, zc = (P == 0).argmax(1), (Cc == 0).argmax(1)
+    adj = (np.abs(zp[:, None] // n - zc[None, :] // n) + np.abs(zp[:, None] % n - zc[None, :] % n)) == 1
+    return two & adj
+
+
+extra = 0
+prev_cells, prev_bid = np.array(boards[:4], np.uint8), np.arange(4)
+for d in range(len(links)):
+    par, child, bid = (x.numpy() for x in links[d])
+    cb_, cc = tops[d][0].numpy(), tops[d][1].numpy()
+    assert (cb_ == bid).all() and len(cc) == len(bid)
+    nb = neighbours(prev_cells, cc) & (prev_bid[:, None] == cb_[None, :])
+    want = {(int(i), int(j)) for i, j in zip(*np.nonzero(nb))}
+    got = set(zip(par.tolist(), child.tolist()))
+    assert got == want, (d, len(got), len(want))            # every kept parent that reaches a kept child, no others
+    assert set(child.tolist()) == set(range(len(cc)))        # every kept position has a parent
+    extra += len(got) - len(cc)
+    prev_cells, prev_bid = cc, cb_
+assert extra > 0, "no position with two parents: the test does not cover the dedup case"
+print(f"5. links = all (parent, child) neighbour pairs of consecutive layers ({extra} extra-parent links): ok")
+
+# 6 ---------------------------------------------------------------------------------------------------------------
+cap = 5
+life = ly.lifetimes(links, cap)
+L = len(links)
+last = {}
+for d in range(L):
+    for b in set(links[d][2].tolist()):
+        last[b] = d
+desc = [None] * L                      # deepest layer with a descendant, by plain recursion over the links
+desc[L - 1] = [L - 1] * len(links[L - 1][2])
+for d in range(L - 2, -1, -1):
+    r = [d] * len(links[d][2])
+    for p, c in zip(links[d + 1][0].tolist(), links[d + 1][1].tolist()):
+        r[p] = max(r[p], desc[d + 1][c])
+    desc[d] = r
+short = 0
+for d in range(L):
+    b = links[d][2].tolist()
+    want = [cap if desc[d][i] >= last[b[i]] else min(cap, desc[d][i] - d) for i in range(len(b))]
+    assert life[d].tolist() == want, d
+    short += sum(x < cap for x in want)
+assert short > 50
+print(f"6. lifetimes match a direct recursion ({short} positions dropped within {cap} layers): ok")
+
+# 7 ---------------------------------------------------------------------------------------------------------------
+npz3, npz4 = os.path.join(tmp, "life_t.npz"), os.path.join(tmp, "life_l.npz")
+base = [PY, os.path.join(HERE, "layers.py"), "build", bf, None, "--model", stu, "--W", "40", "--every", "3", "--m", "8",
+        "--K", "4", "--device", "cpu", "--life", "6"]
+for out_, teach in ((npz3, tea), (npz4, "life")):
+    cmd = base[:]; cmd[4] = out_
+    r = subprocess.run(cmd + ["--teacher", teach], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert "lifetimes (cap 6)" in r.stdout
+z3, z4 = np.load(npz3), np.load(npz4)
+assert (z3["cells"] == z4["cells"]).all() and (z3["life"] == z4["life"]).all()      # same beam, same sample
+lf = z3["life"]
+assert lf.shape == z3["t"].shape and lf.min() >= 0 and lf.max() == 6 and (lf < 6).mean() > 0.2
+assert np.allclose(z4["t"], -lf / 4.0)
+with torch.no_grad():
+    assert torch.allclose(torch.from_numpy(z3["t"]), T(torch.from_numpy(z3["cells"].reshape(-1, N)), n)[0].view(len(lf), 8),
+                          atol=1e-4)
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "life", npz3, "--model", stu, "--gap", "0", "--device", "cpu"],
+                   capture_output=True, text=True)
+assert r.returncode == 0 and "T with life" in r.stdout and len(r.stdout.splitlines()) >= 4, r.stderr[-2000:] + r.stdout
+# with the teacher itself as --model, teacher and net are the same scorer: 'T with N' is 1 and N never opposes T
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "life", npz3, "--model", tea, "--gap", "0", "--device", "cpu"],
+                   capture_output=True, text=True)
+row = [x for x in r.stdout.splitlines() if x.strip().startswith("all")][0]
+left, right = row.split("|")
+assert float(left.split()[-1]) == 1.0, row
+assert float(left.split()[3]) == float(left.split()[5]), row     # N with life == T with life (all pairs clear at gap 0)
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "life", npz4, "--model", stu, "--device", "cpu"],
+                   capture_output=True, text=True)
+assert r.returncode != 0
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "build", bf, npz4, "--model", stu, "--teacher", "life", "--device",
+                    "cpu"], capture_output=True, text=True)
+assert r.returncode != 0 and "needs --life" in r.stderr
+# a lifetime file trains like any layer set
+o = os.path.join(tmp, "lt.pt")
+r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps", "3", "--eval-every", "3", "--bs", "32",
+                    "--ch", "8", "--blocks", "1", "--device", "cpu", "--label-weight", "0", "--layers", npz4, "--layers-share",
+                    "1", "--layers-gap", "0.5", "--out", o], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+assert json.load(open(o.replace(".pt", "_log.json")))[-1]["layers_loss"] > 0
+print("7. build --life (network teacher and --teacher life), life report, training on a lifetime file: ok")
 print("all passed")

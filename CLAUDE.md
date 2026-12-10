@@ -1300,7 +1300,7 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    | v12b vs Daanbe, W=4000 | 1 / 3 / 16 (+1.58%) | 2 / 3 / 35 (+1.84%) | 3 / 6 / 51 (+1.75%) |
    | v12a W=4000 vs Daanbe W=1000 (about equal time) | 2 / 1 / 17 (+1.52%) | 5 / 4 / 31 (+1.43%) | 7 / 5 / 48 (+1.46%) |
    | v12b W=4000 vs Daanbe W=1000 (about equal time) | 5 / 1 / 14 (+0.58%) | 7 / 6 / 27 (+0.99%) | 12 / 7 / 41 (+0.85%) |
-   Takeaway: the native 8x8 teacher is the largest single gain so far at 8x8: v12a is 3.4% / 3.1% shorter than v10 at W=1000 /
+   Takeaway: the native 8x8 teacher is a clear gain at 8x8: v12a is 3.4% / 3.1% shorter than v10 at W=1000 /
    4000, well outside the 0.3% spread of the v10 seeds, at the same time per board (the two changes in v12a, teacher and
    positions per batch, are not separated). The layer sets add 0.9% / 0.6% at 8x8 and 1.9% / 2.3% at 10x10 (10 boards), a size
    they do not contain, and little at 6x6/7x7 (-0.07% / -0.65%); with one seed each, and 8x8 wins of 40 / 2 / 18 and 38 / 9 / 13,

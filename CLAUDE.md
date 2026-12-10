@@ -1216,3 +1216,98 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Takeaway: width still pays, at a falling rate: each doubling past W=4000 costs ~1.9-2x the time and saves 0.40%, then
    0.28%. At W=16000 the solutions are 1.70% shorter than DeepCubeA's published ones (37 of 40 boards), at 3.2 min per board;
    W=4000 already gets 4.40 of those 7.30 moves at 52 s. 40 TRAIN-split boards only; not a head-to-head on the test split.
+11. v12: native 8x8 teacher and layer sets (Dec 9-10 2026; one seed each; dev boards only; code at 1df0d66, no code changes
+   after it; files `train/data/lay_*`, `train/models/v12*`, `train/models/v10_eval_lay.log`, `train/data/dev25_*`; runners
+   `train/data/lay_run.sh`, `v12_train.sh`, `dev25_run.sh`, reports `v12_train_report.py`, `dev25_report.py`, `lay_split.py`,
+   local). Teacher = Daanbe's 8x8 net (item 9), outside the repo. New code: `train.py --teacher-file SIZE=PATH` (a released
+   state dict as one size's teacher); `train/layers.py` + `train.py --layers` (same-layer sets: 32 positions from one depth
+   of one board, 16 from v10's W=1000 beam and 16 from Daanbe's W=250 beam where both have enough, each labelled with
+   Daanbe's value; pairwise order loss over pairs more than 2 moves apart by that value; boards with id % 10 == 1 held out).
+   Fresh TRAINING boards: `gen_data boards 8 500 2508000000000` -> `lay_boards_8x8.txt` (500 distinct; no repeats with any
+   other 8x8 board in train/data, train/ext, data). `layers.py build` (every 8th depth, 58 min): "500 boards (500 solved, 500 by
+   the second beam) -> 28,362 records x 32; teacher spread within a record: mean 27.6, median 26.4 moves"; "mixed records:
+   26,741; teacher value of the first beam's positions minus the second beam's: mean +22.79 moves (first beam's worse on 100%
+   of records)".
+   Diagnostic, v10 vs Daanbe. Local agreement on the 8x8 files is in the training table below (grand_pairs 0.877-0.878). Whole
+   layer (`layers.py agree`, all records), layer_pairs / layer_top:
+   | Records | v10 | v10 ensemble (3 seeds, smean) | Manhattan |
+   |---|---|---|---|
+   | all (28,362) | 0.672 / 0.422 | 0.705 / 0.437 | 0.438 / 0.254 |
+   | first third of the search | 0.235 / 0.113 | 0.291 / 0.142 | 0.103 / 0.033 |
+   | middle third | 0.856 / 0.530 | 0.888 / 0.543 | 0.427 / 0.226 |
+   | last third | 0.882 / 0.613 | 0.894 / 0.619 | 0.740 / 0.494 |
+   Most pairs are one position from each beam, and each beam's positions were selected by its own net, so selection alone
+   pushes v10 toward "wrong" on them. Split by pair type on the 2,844 held-out records (`lay_split.py`), layer_pairs:
+   | Net | all | both from v10's beam | both from Daanbe's beam | one of each | first third: all / both v10 / one of each |
+   |---|---|---|---|---|---|
+   | v10 | 0.677 | 0.665 | 0.773 | 0.677 | 0.233 / 0.620 / 0.136 |
+   | v12a | 0.934 | 0.838 | 0.817 | 0.969 | 0.912 / 0.898 / 0.916 |
+   | v12b | 0.975 | 0.916 | 0.861 | 0.999 | 0.988 / 0.962 / 0.996 |
+   Training: v12a = v10's command (seed 0) with `--teacher-ens-sizes 10` and `--teacher-file 8=DAANBE`; v12b = v12a plus
+   `--layers lay_8x8.npz@1.0`. Checkpoint args differ from v10's only in these (and out). `--teacher-ens-frac 0.06` applies to
+   ensemble sizes only, so the 8x8 teacher now scores 256 positions per batch instead of v10's 61: v12a vs v10 changes both
+   the teacher and that number. v12a 84.0 min, v12b 90.5. teacher_loss (first -> last window) 0.331 -> 0.187 / 0.371 -> 0.193;
+   layers_loss (v12b) 0.303 -> 0.029. End of training, grand_pairs / child_pairs / child_top1 vs each size's teacher (8x8 vs
+   Daanbe for all three nets; v10 = `--eval-only`, and it was trained on the 6-net ensemble's 8x8 ordering instead):
+   | File | v10 | v12a | v12b |
+   |---|---|---|---|
+   | exact 4x4 | 0.918 / 0.937 / 0.896 | 0.922 / 0.943 / 0.900 | 0.922 / 0.935 / 0.894 |
+   | dca_5x5 | 0.889 / 0.917 / 0.916 | 0.900 / 0.924 / 0.918 | 0.889 / 0.919 / 0.927 |
+   | dca_6x6 | 0.918 / 0.932 / 0.917 | 0.928 / 0.936 / 0.920 | 0.925 / 0.935 / 0.916 |
+   | dca_7x7 | 0.911 / 0.918 / 0.901 | 0.916 / 0.919 / 0.906 | 0.912 / 0.918 / 0.903 |
+   | op2_6x6 | 0.901 / 0.921 / 0.909 | 0.915 / 0.931 / 0.914 | 0.912 / 0.928 / 0.912 |
+   | op2_7x7 | 0.892 / 0.910 / 0.889 | 0.896 / 0.914 / 0.899 | 0.899 / 0.913 / 0.895 |
+   | op3_6x6 | 0.916 / 0.928 / 0.911 | 0.922 / 0.937 / 0.917 | 0.918 / 0.933 / 0.912 |
+   | op3_7x7 | 0.893 / 0.914 / 0.894 | 0.893 / 0.913 / 0.904 | 0.893 / 0.914 / 0.897 |
+   | dca_8x8 (Daanbe) | 0.878 / 0.894 / 0.866 | 0.924 / 0.932 / 0.917 | 0.928 / 0.935 / 0.915 |
+   | op_8x8 (Daanbe) | 0.878 / 0.860 / 0.773 | 0.924 / 0.905 / 0.851 | 0.928 / 0.911 / 0.855 |
+   | op2_8x8 (Daanbe) | 0.877 / 0.890 / 0.870 | 0.921 / 0.926 / 0.909 | 0.925 / 0.922 / 0.913 |
+   | 10x10 (6-net ensemble) | 0.861 / 0.866 / 0.722 | 0.857 / 0.859 / 0.724 | 0.857 / 0.857 / 0.712 |
+   | whole 8x8 layer, train.py's 2,000 held-out records: layer_pairs / layer_top | 0.679 / 0.425 | (not logged; see split) | 0.975 / 0.638 |
+   Search, v12a / v12b single net `--amp --blend 0`; Daanbe = `--model dca:FILE.pt --blend 0` (fp32); default retry; v10 = dev18
+   (W=1000) / dev19 (W=4000). All boards solved and 0 retried in every run; all solutions replayed (`dev25_report.py`).
+   moves/MD (s/board):
+   | Run | dev_8x8 (20) | dev2_8x8 (40) | 8x8 combined (60) | dev_10x10 (10) | dev_6x6 (30) | dev_7x7 (30) |
+   |---|---|---|---|---|---|---|
+   | v10 W=1000 | 1.3888 (4.20) | 1.3809 (3.46) | 1.3836 (3.71) | 1.4016 (13.23) | 1.3343 (1.02) | 1.3674 (2.13) |
+   | v12a W=1000 | 1.3445 (4.13) | 1.3320 (3.38) | 1.3362 (3.63) | 1.3811 (12.99) | 1.3250 (1.03) | 1.3533 (2.14) |
+   | v12b W=1000 | 1.3287 (4.08) | 1.3223 (3.36) | 1.3244 (3.60) | 1.3546 (12.75) | 1.3241 (1.04) | 1.3444 (2.14) |
+   | Daanbe W=1000 | 1.3001 (14.73) | 1.2938 (12.88) | 1.2959 (13.50) | | | |
+   | v10 W=4000 | 1.3657 (12.71) | 1.3517 (12.20) | 1.3564 (12.37) | 1.3907 (41.68) | | |
+   | v12a W=4000 | 1.3199 (12.44) | 1.3122 (12.09) | 1.3148 (12.21) | 1.3593 (41.16) | | |
+   | v12b W=4000 | 1.3077 (12.46) | 1.3066 (12.13) | 1.3070 (12.24) | 1.3285 (39.98) | | |
+   | Daanbe W=4000 | 1.2874 (49.96) | 1.2829 (48.94) | 1.2844 (49.28) | | | |
+   Mean moves, 60 8x8 boards, W=1000 / W=4000: v10 454.50 / 445.57, v12a 438.93 / 431.90, v12b 435.07 / 429.33, Daanbe 425.70 /
+   421.93; dev_10x10: v10 900.4 / 893.4, v12a 887.2 / 873.2, v12b 870.2 / 853.4. Shorter / equal / longer (change in summed moves):
+   | Comparison | dev_8x8 | dev2_8x8 | 8x8 combined | dev_10x10 | dev_6x6 | dev_7x7 |
+   |---|---|---|---|---|---|---|
+   | v12a vs v10, W=1000 | 19 / 0 / 1 (-3.19%) | 39 / 1 / 0 (-3.54%) | 58 / 1 / 1 (-3.43%) | 6 / 0 / 4 (-1.47%) | 13 / 13 / 4 (-0.69%) | 18 / 5 / 7 (-1.03%) |
+   | v12b vs v10, W=1000 | 19 / 0 / 1 (-4.33%) | 40 / 0 / 0 (-4.25%) | 59 / 0 / 1 (-4.28%) | 8 / 0 / 2 (-3.35%) | 13 / 14 / 3 (-0.77%) | 21 / 3 / 6 (-1.68%) |
+   | v12b vs v12a, W=1000 | 13 / 0 / 7 (-1.17%) | 27 / 2 / 11 (-0.73%) | 40 / 2 / 18 (-0.88%) | 7 / 1 / 2 (-1.92%) | 7 / 17 / 6 (-0.07%) | 16 / 4 / 10 (-0.65%) |
+   | v12a vs v10, W=4000 | 18 / 2 / 0 (-3.36%) | 37 / 2 / 1 (-2.92%) | 55 / 4 / 1 (-3.07%) | 7 / 0 / 3 (-2.26%) | | |
+   | v12b vs v10, W=4000 | 20 / 0 / 0 (-4.25%) | 37 / 1 / 2 (-3.34%) | 57 / 1 / 2 (-3.64%) | 10 / 0 / 0 (-4.48%) | | |
+   | v12b vs v12a, W=4000 | 12 / 4 / 4 (-0.92%) | 26 / 5 / 9 (-0.43%) | 38 / 9 / 13 (-0.59%) | 7 / 1 / 2 (-2.27%) | | |
+   | v12a W=4000 vs W=1000 | 16 / 2 / 2 (-1.83%) | 30 / 3 / 7 (-1.49%) | 46 / 5 / 9 (-1.60%) | 9 / 0 / 1 (-1.58%) | | |
+   | v12b W=4000 vs W=1000 | 15 / 1 / 4 (-1.58%) | 32 / 3 / 5 (-1.19%) | 47 / 4 / 9 (-1.32%) | 8 / 1 / 1 (-1.93%) | | |
+   Against Daanbe's own net in our beam:
+   | Comparison | dev_8x8 | dev2_8x8 | 8x8 combined |
+   |---|---|---|---|
+   | v10 vs Daanbe, W=1000 | 0 / 0 / 20 (+6.82%) | 0 / 0 / 40 (+6.74%) | 0 / 0 / 60 (+6.77%) |
+   | v12a vs Daanbe, W=1000 | 0 / 0 / 20 (+3.41%) | 2 / 0 / 38 (+2.96%) | 2 / 0 / 58 (+3.11%) |
+   | v12b vs Daanbe, W=1000 | 0 / 3 / 17 (+2.20%) | 1 / 1 / 38 (+2.20%) | 1 / 4 / 55 (+2.20%) |
+   | v10 vs Daanbe, W=4000 | 0 / 0 / 20 (+6.09%) | 0 / 0 / 40 (+5.36%) | 0 / 0 / 60 (+5.60%) |
+   | v12a vs Daanbe, W=4000 | 0 / 1 / 19 (+2.52%) | 2 / 0 / 38 (+2.28%) | 2 / 1 / 57 (+2.36%) |
+   | v12b vs Daanbe, W=4000 | 1 / 3 / 16 (+1.58%) | 2 / 3 / 35 (+1.84%) | 3 / 6 / 51 (+1.75%) |
+   | v12a W=4000 vs Daanbe W=1000 (about equal time) | 2 / 1 / 17 (+1.52%) | 5 / 4 / 31 (+1.43%) | 7 / 5 / 48 (+1.46%) |
+   | v12b W=4000 vs Daanbe W=1000 (about equal time) | 5 / 1 / 14 (+0.58%) | 7 / 6 / 27 (+0.99%) | 12 / 7 / 41 (+0.85%) |
+   Takeaway: the native 8x8 teacher is the largest single gain so far at 8x8: v12a is 3.4% / 3.1% shorter than v10 at W=1000 /
+   4000, well outside the 0.3% spread of the v10 seeds, at the same time per board (the two changes in v12a, teacher and
+   positions per batch, are not separated). The layer sets add 0.9% / 0.6% at 8x8 and 1.9% / 2.3% at 10x10 (10 boards), a size
+   they do not contain, and little at 6x6/7x7 (-0.07% / -0.65%); with one seed each, and 8x8 wins of 40 / 2 / 18 and 38 / 9 / 13,
+   this smaller gain still needs more seeds. Together v12b closes about two thirds of v10's gap to its teacher at equal W
+   (+6.8% -> +2.2% at W=1000, +5.6% -> +1.8% at W=4000), and at about equal time it is 0.85% longer than Daanbe's net (12 / 7 / 41),
+   so at 8x8 the 109M-param teacher is still the better use of ~13 s/board, while v12b gets within 2.2% of the teacher's W=1000
+   solutions at about a quarter of its time. v12a, without any layer sets, already orders held-out layers far better than v10
+   (0.934 vs 0.677), so v10's poor whole-layer score comes mostly from its 8x8 training (teacher or positions per batch), not
+   from a limit of the local order loss. v10's very low 0.235 in early layers is mostly the cross-beam selection effect: on
+   pairs within its own beam it scores 0.620.

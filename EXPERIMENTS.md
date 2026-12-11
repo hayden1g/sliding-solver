@@ -1492,3 +1492,131 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    +1.92% vs v12b (3 / 1 / 26) and +0.61% at 9x9 (9 / 2 / 19), though it copies that teacher almost exactly (grand_pairs 0.990); on dev_10x10
    it lands between its two teachers (v12a 1.3811, v14a 1.3674, v12b 1.3546). Its -0.68% at 7x7 and -0.29% at 8x8 are small. One seed each,
    with no seed spread known for v12b's recipe, so the gains of about 1% still need more seeds.
+14. v15: lifetimes at 5x5-8x8; round-2 lifetimes at 9x9/10x10 (Dec 10-11 2026; one seed each; dev boards only; code at 272acd7
+   (unchanged since item 13), no code changes; files `train/data/life_{boards_,}{5x5,6x6,7x7,8x8}*`, `life2_*`, `dev_5x5.txt`, `dev28_*`,
+   `train/models/v15*`, `v12b_eval_v15*`, `v14b_eval_v15*`; runners `train/data/v15_all.sh`, `v15_life.sh`, `v15_train.sh`,
+   `dev28_run.sh`, reports `v15_train_report.py`, `dev28_report.py`, `v15_replay.py`, local). All six test files passed first. Two
+   arms, each v14b's recipe plus lifetime layer sets taken from v14b's own beam: v15a adds sets at 5x5, 6x6, 7x7 and 8x8; v15b adds
+   a second round at 9x9 and 10x10.
+   Boards (seeds): TRAINING `gen_data boards 5 1000 2705000000000` / `6 800 2706000000000` / `7 600 2707000000000` / `8 400
+   2708000000000` -> `life_boards_NxN.txt`; `9 400 2809000000000` / `10 400 2810000000000` -> `life2_boards_NxN.txt`; new DEV set `boards
+   5 30 3005000000000` -> `dev_5x5.txt`. All distinct, no repeats with any other board file in train/data, train/ext, data.
+   Lifetime sets (item 13's flags, `--model v14b.pt`; every 8th depth, 128 positions per record, spread in units of 8 layers; all
+   boards solved; 2 h 43 min in all):
+   | Set | boards -> records | min | lifetimes >= 1 / 4 / 8 / 16 / 32 / 64 (%) | median | spread mean / median |
+   |---|---|---|---|---|---|
+   | life_5x5 | 1,000 -> 12,400 | 5.3 | 69.5 / 44.0 / 30.3 / 18.4 / 11.2 / 9.0 | 2 | 7.8 / 8.0 |
+   | life_6x6 | 800 -> 17,563 | 9.6 | 70.2 / 43.7 / 28.9 / 16.1 / 8.1 / 5.1 | 2 | 7.8 / 8.0 |
+   | life_7x7 | 600 -> 21,784 | 17.8 | 69.2 / 40.3 / 25.1 / 12.9 / 5.7 / 3.2 | 2 | 7.4 / 8.0 |
+   | life_8x8 | 400 -> 21,533 | 20.6 | 71.8 / 43.9 / 28.0 / 14.5 / 6.0 / 2.6 | 3 | 7.6 / 8.0 |
+   | life2_9x9 | 400 -> 30,836 | 42.7 | 72.9 / 44.4 / 28.0 / 14.2 / 5.7 / 2.3 | 3 | 7.6 / 8.0 |
+   | life2_10x10 | 400 -> 43,103 | 66.7 | 72.3 / 43.0 / 26.5 / 13.0 / 5.0 / 1.8 | 2 | 7.5 / 8.0 |
+   Training, 30k steps, seed 0: v14b's command with `life_5x5.npz@0.25 life_6x6.npz@0.25 life_7x7.npz@0.25 life_8x8.npz@0.25` (v15a) or
+   `life2_9x9.npz@0.25 life2_10x10.npz@0.25` (v15b) appended to `--layers`; checkpoint args differ from v14b's only in that (and out).
+   v15a 140.2 min, v15b 132.4 (v14b 109.0). First -> last window: teacher_loss v14b 0.399 -> 0.210, v15a 0.399 -> 0.206, v15b 0.409 ->
+   0.214; layers_loss_*:
+   | File | v14b | v15a | v15b |
+   |---|---|---|---|
+   | lay_8x8 | 0.304 -> 0.041 | 0.272 -> 0.036 | 0.312 -> 0.045 |
+   | life_9x9 | 0.817 -> 0.311 | 0.741 -> 0.269 | 0.749 -> 0.316 |
+   | life_10x10 | 0.815 -> 0.296 | 0.738 -> 0.264 | 0.746 -> 0.301 |
+   | life_5x5 / life_6x6 | | 0.630 -> 0.249 / 0.661 -> 0.247 | |
+   | life_7x7 / life_8x8 | | 0.645 -> 0.245 / 0.734 -> 0.274 | |
+   | life2_9x9 / life2_10x10 | | | 0.781 -> 0.340 / 0.795 -> 0.345 |
+   End of training, grand_pairs / child_pairs / child_top1 against each size's teacher (v12b and v14b = `--eval-only`; the same with
+   either arm's arguments, and equal to their logged last evals):
+   | File (teacher) | v12b | v14b | v15a | v15b |
+   |---|---|---|---|---|
+   | exact 4x4 | 0.922 / 0.935 / 0.894 | 0.918 / 0.935 / 0.915 | 0.923 / 0.942 / 0.904 | 0.916 / 0.930 / 0.913 |
+   | dca_5x5 | 0.889 / 0.919 / 0.927 | 0.888 / 0.920 / 0.918 | 0.894 / 0.925 / 0.938 | 0.887 / 0.918 / 0.923 |
+   | dca_6x6 | 0.925 / 0.935 / 0.916 | 0.915 / 0.932 / 0.910 | 0.921 / 0.933 / 0.918 | 0.918 / 0.935 / 0.916 |
+   | dca_7x7 | 0.912 / 0.918 / 0.903 | 0.913 / 0.916 / 0.894 | 0.907 / 0.914 / 0.902 | 0.916 / 0.918 / 0.901 |
+   | op2_6x6 | 0.912 / 0.928 / 0.912 | 0.907 / 0.922 / 0.904 | 0.910 / 0.923 / 0.918 | 0.906 / 0.922 / 0.912 |
+   | op2_7x7 | 0.899 / 0.913 / 0.895 | 0.902 / 0.907 / 0.884 | 0.897 / 0.907 / 0.890 | 0.895 / 0.909 / 0.889 |
+   | op3_6x6 | 0.918 / 0.933 / 0.912 | 0.917 / 0.928 / 0.910 | 0.919 / 0.934 / 0.923 | 0.914 / 0.928 / 0.910 |
+   | op3_7x7 | 0.893 / 0.914 / 0.897 | 0.893 / 0.911 / 0.883 | 0.884 / 0.905 / 0.893 | 0.897 / 0.917 / 0.898 |
+   | dca_8x8 (Daanbe) | 0.928 / 0.935 / 0.915 | 0.932 / 0.939 / 0.930 | 0.941 / 0.937 / 0.930 | 0.928 / 0.937 / 0.928 |
+   | op_8x8 (Daanbe) | 0.928 / 0.911 / 0.855 | 0.925 / 0.904 / 0.838 | 0.932 / 0.909 / 0.854 | 0.929 / 0.900 / 0.846 |
+   | op2_8x8 (Daanbe) | 0.925 / 0.922 / 0.913 | 0.922 / 0.921 / 0.909 | 0.927 / 0.922 / 0.920 | 0.915 / 0.920 / 0.916 |
+   | 10x10 (v9/v3 6-net ensemble) | 0.857 / 0.857 / 0.712 | 0.833 / 0.831 / 0.685 | 0.841 / 0.830 / 0.694 | 0.820 / 0.816 / 0.680 |
+   Layer files, layer_pairs held-out / on training records (layer_top held-out). A net's score on lifetimes from its own beam is
+   flattered, because that score selected the positions: v12b on life_9x9 / life_10x10, v14b on all the new files. Blank = not evaluated.
+   | File | v12b | v14b | v15a | v15b |
+   |---|---|---|---|---|
+   | lay_8x8 | 0.975 / 0.989 (0.638) | 0.973 / 0.983 (0.637) | 0.978 / 0.986 (0.650) | 0.974 / 0.981 (0.637) |
+   | life_9x9 | 0.844 / 0.838 (0.577) | 0.817 / 0.865 (0.524) | 0.845 / 0.884 (0.547) | 0.830 / 0.860 (0.531) |
+   | life_10x10 | 0.832 / 0.826 (0.556) | 0.832 / 0.870 (0.528) | 0.853 / 0.885 (0.546) | 0.841 / 0.866 (0.530) |
+   | life_5x5 | 0.832 / 0.837 (0.587) | 0.835 / 0.839 (0.603) | 0.882 / 0.899 (0.643) | |
+   | life_6x6 | 0.826 / 0.823 (0.559) | 0.843 / 0.840 (0.598) | 0.882 / 0.898 (0.615) | |
+   | life_7x7 | 0.795 / 0.794 (0.502) | 0.839 / 0.842 (0.582) | 0.873 / 0.900 (0.584) | |
+   | life_8x8 | 0.772 / 0.770 (0.490) | 0.844 / 0.845 (0.590) | 0.839 / 0.885 (0.554) | |
+   | life2_9x9 | 0.738 / 0.739 (0.446) | 0.845 / 0.842 (0.585) | | 0.808 / 0.851 (0.520) |
+   | life2_10x10 | 0.699 / 0.693 (0.408) | 0.839 / 0.841 (0.575) | | 0.808 / 0.847 (0.513) |
+   Search, single nets, `--amp --blend 0`, default retry (existing runs reused: v12b = dev25 / dev26 / dev27, v14b = dev27, Daanbe =
+   dev25; everything on dev_5x5 and v12b / v14b at W=4000 on 6x6-8x8, except v12b's 8x8, is new). All boards solved and 0 retried in
+   every run; all solutions replayed (`dev28_report.py`, and the 840 new ones by separate code in `v15_replay.py`). moves/MD (s/board),
+   number of boards in the header:
+   | Run | dev_5x5 (30) | dev_6x6 (30) | dev_7x7 (30) | dev_8x8 (20) | dev2_8x8 (40) | 8x8 combined (60) | dev_9x9 (30) | dev_10x10 (10) | dev2_10x10 (20) | 10x10 combined (30) |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | v12b W=1000 | 1.3309 (0.62) | 1.3241 (1.04) | 1.3444 (2.14) | 1.3287 (4.08) | 1.3223 (3.36) | 1.3244 (3.60) | 1.3241 (6.95) | 1.3546 (12.75) | 1.3405 (11.69) | 1.3452 (12.04) |
+   | v14b W=1000 | 1.3352 (0.63) | 1.3299 (1.03) | 1.3493 (2.14) | 1.3229 (4.03) | 1.3204 (3.36) | 1.3213 (3.58) | 1.3127 (7.35) | 1.3275 (12.43) | 1.3278 (11.80) | 1.3277 (12.01) |
+   | v15a W=1000 | 1.3284 (0.62) | 1.3192 (1.02) | 1.3289 (2.10) | 1.3138 (4.01) | 1.3085 (3.32) | 1.3103 (3.55) | 1.3114 (7.38) | 1.3257 (12.43) | 1.3215 (11.68) | 1.3229 (11.93) |
+   | v15b W=1000 | 1.3369 (0.63) | 1.3260 (1.03) | 1.3561 (2.13) | 1.3259 (4.02) | 1.3151 (3.34) | 1.3187 (3.57) | 1.3121 (7.42) | 1.3238 (12.59) | 1.3245 (11.76) | 1.3243 (12.04) |
+   | v12b W=4000 |  | 1.3133 (3.06) | 1.3249 (7.24) | 1.3077 (12.46) | 1.3066 (12.13) | 1.3070 (12.24) | 1.3024 (25.63) | 1.3285 (39.98) | 1.3260 (38.31) | 1.3268 (38.87) |
+   | v14b W=4000 |  | 1.3177 (3.06) | 1.3316 (7.31) | 1.3101 (12.53) | 1.3025 (12.07) | 1.3050 (12.22) | 1.3039 (25.95) | 1.3070 (39.38) | 1.3088 (38.79) | 1.3082 (38.99) |
+   | v15a W=4000 |  | 1.3099 (3.05) | 1.3133 (7.35) | 1.3013 (12.45) | 1.2947 (12.12) | 1.2969 (12.23) |  |  |  |  |
+   | v15b W=4000 |  |  |  |  |  |  | 1.2968 (25.89) | 1.3048 (39.38) | 1.3083 (38.82) | 1.3071 (39.01) |
+   Shorter / equal / longer (change in summed moves):
+   | Comparison | dev_5x5 | dev_6x6 | dev_7x7 | dev_8x8 | dev2_8x8 | 8x8 combined | dev_9x9 | dev_10x10 | dev2_10x10 | 10x10 combined | 9x9 + 10x10 (60) | 5x5-8x8 (150) |
+   |---|---|---|---|---|---|---|---|---|---|---|---|---|
+   | v15a vs v14b, W=1000 | 6 / 23 / 1 (-0.51%) | 14 / 15 / 1 (-0.81%) | 21 / 5 / 4 (-1.52%) | 12 / 1 / 7 (-0.69%) | 28 / 5 / 7 (-0.90%) | 40 / 6 / 14 (-0.83%) | 15 / 1 / 14 (-0.10%) | 5 / 1 / 4 (-0.14%) | 11 / 2 / 7 (-0.47%) | 16 / 3 / 11 (-0.36%) | 31 / 4 / 25 (-0.25%) | 81 / 49 / 20 (-0.94%) |
+   | v15a vs v12b, W=1000 | 2 / 28 / 0 (-0.19%) | 11 / 13 / 6 (-0.37%) | 22 / 2 / 6 (-1.16%) | 14 / 2 / 4 (-1.12%) | 29 / 6 / 5 (-1.04%) | 43 / 8 / 9 (-1.06%) | 23 / 1 / 6 (-0.96%) | 9 / 0 / 1 (-2.14%) | 16 / 0 / 4 (-1.42%) | 25 / 0 / 5 (-1.66%) | 48 / 1 / 11 (-1.36%) | 78 / 51 / 21 (-0.93%) |
+   | v15b vs v14b, W=1000 | 3 / 22 / 5 (+0.13%) | 8 / 18 / 4 (-0.29%) | 10 / 3 / 17 (+0.50%) | 8 / 3 / 9 (+0.23%) | 20 / 11 / 9 (-0.40%) | 28 / 14 / 18 (-0.19%) | 15 / 1 / 14 (-0.04%) | 5 / 0 / 5 (-0.28%) | 11 / 0 / 9 (-0.25%) | 16 / 0 / 14 (-0.26%) | 31 / 1 / 28 (-0.17%) | 49 / 57 / 44 (-0.04%) |
+   | v15b vs v12b, W=1000 | 0 / 23 / 7 (+0.45%) | 7 / 13 / 10 (+0.15%) | 10 / 4 / 16 (+0.86%) | 10 / 0 / 10 (-0.21%) | 22 / 9 / 9 (-0.54%) | 32 / 9 / 19 (-0.43%) | 18 / 2 / 10 (-0.91%) | 9 / 0 / 1 (-2.28%) | 15 / 0 / 5 (-1.20%) | 24 / 0 / 6 (-1.56%) | 42 / 2 / 16 (-1.28%) | 49 / 49 / 52 (-0.03%) |
+   | v15a vs v15b, W=1000 | 9 / 21 / 0 (-0.64%) | 9 / 19 / 2 (-0.52%) | 24 / 2 / 4 (-2.01%) | 14 / 3 / 3 (-0.92%) | 19 / 10 / 11 (-0.50%) | 33 / 13 / 14 (-0.64%) | 16 / 3 / 11 (-0.05%) | 4 / 0 / 6 (+0.14%) | 10 / 3 / 7 (-0.22%) | 14 / 3 / 13 (-0.10%) | 30 / 6 / 24 (-0.08%) | 75 / 55 / 20 (-0.90%) |
+   | v14b vs v12b, W=1000 | 1 / 25 / 4 (+0.32%) | 2 / 17 / 11 (+0.44%) | 12 / 2 / 16 (+0.36%) | 9 / 4 / 7 (-0.43%) | 19 / 5 / 16 (-0.14%) | 28 / 9 / 23 (-0.24%) | 21 / 2 / 7 (-0.86%) | 9 / 0 / 1 (-2.00%) | 13 / 3 / 4 (-0.95%) | 22 / 3 / 5 (-1.30%) | 43 / 5 / 12 (-1.12%) | 43 / 53 / 54 (+0.01%) |
+   | v15a vs v14b, W=4000 |  | 11 / 19 / 0 (-0.59%) | 22 / 3 / 5 (-1.38%) | 12 / 3 / 5 (-0.67%) | 21 / 8 / 11 (-0.60%) | 33 / 11 / 16 (-0.62%) |  |  |  |  |  |  |
+   | v15a vs v12b, W=4000 |  | 9 / 19 / 2 (-0.26%) | 18 / 9 / 3 (-0.88%) | 10 / 6 / 4 (-0.49%) | 27 / 4 / 9 (-0.91%) | 37 / 10 / 13 (-0.77%) |  |  |  |  |  |  |
+   | v15b vs v14b, W=4000 |  |  |  |  |  |  | 19 / 3 / 8 (-0.55%) | 5 / 0 / 5 (-0.17%) | 9 / 3 / 8 (-0.04%) | 14 / 3 / 13 (-0.08%) | 33 / 6 / 21 (-0.28%) |  |
+   | v15b vs v12b, W=4000 |  |  |  |  |  |  | 18 / 4 / 8 (-0.43%) | 9 / 0 / 1 (-1.78%) | 17 / 1 / 2 (-1.34%) | 26 / 1 / 3 (-1.49%) | 44 / 5 / 11 (-1.04%) |  |
+   | v14b vs v12b, W=4000 |  | 3 / 16 / 11 (+0.33%) | 10 / 3 / 17 (+0.51%) | 10 / 0 / 10 (+0.19%) | 17 / 8 / 15 (-0.31%) | 27 / 8 / 25 (-0.15%) | 11 / 6 / 13 (+0.12%) | 9 / 0 / 1 (-1.62%) | 18 / 0 / 2 (-1.30%) | 27 / 0 / 3 (-1.41%) | 38 / 6 / 16 (-0.77%) |  |
+   | v14b W=4000 vs W=1000 |  | 17 / 12 / 1 (-0.92%) | 21 / 5 / 4 (-1.31%) | 14 / 1 / 5 (-0.96%) | 34 / 2 / 4 (-1.36%) | 48 / 3 / 9 (-1.23%) | 19 / 2 / 9 (-0.67%) | 8 / 1 / 1 (-1.55%) | 16 / 2 / 2 (-1.43%) | 24 / 3 / 3 (-1.47%) | 43 / 5 / 12 (-1.13%) |  |
+   | v15a W=4000 vs W=1000 |  | 15 / 15 / 0 (-0.70%) | 21 / 6 / 3 (-1.17%) | 15 / 3 / 2 (-0.95%) | 29 / 7 / 4 (-1.06%) | 44 / 10 / 6 (-1.02%) |  |  |  |  |  |  |
+   | v15b W=4000 vs W=1000 |  |  |  |  |  |  | 23 / 3 / 4 (-1.17%) | 9 / 0 / 1 (-1.43%) | 14 / 2 / 4 (-1.22%) | 23 / 2 / 5 (-1.29%) | 46 / 5 / 9 (-1.24%) |  |
+   Against Daanbe's own net in our beam (dev25), moves/MD (s/board) and shorter / equal / longer:
+   | Run | dev_8x8 | dev2_8x8 | 8x8 combined |
+   |---|---|---|---|
+   | Daanbe W=1000 | 1.3001 (14.73) | 1.2938 (12.88) | 1.2959 (13.50) |
+   | Daanbe W=4000 | 1.2874 (49.96) | 1.2829 (48.94) | 1.2844 (49.28) |
+
+   | Comparison | dev_8x8 | dev2_8x8 | 8x8 combined |
+   |---|---|---|---|
+   | v12b vs Daanbe, W=1000 | 0 / 3 / 17 (+2.20%) | 1 / 1 / 38 (+2.20%) | 1 / 4 / 55 (+2.20%) |
+   | v14b vs Daanbe, W=1000 | 2 / 3 / 15 (+1.75%) | 3 / 1 / 36 (+2.06%) | 5 / 4 / 51 (+1.96%) |
+   | v15a vs Daanbe, W=1000 | 3 / 2 / 15 (+1.05%) | 5 / 8 / 27 (+1.14%) | 8 / 10 / 42 (+1.11%) |
+   | v15b vs Daanbe, W=1000 | 1 / 0 / 19 (+1.99%) | 5 / 4 / 31 (+1.65%) | 6 / 4 / 50 (+1.76%) |
+   | v12b vs Daanbe, W=4000 | 1 / 3 / 16 (+1.58%) | 2 / 3 / 35 (+1.84%) | 3 / 6 / 51 (+1.75%) |
+   | v14b vs Daanbe, W=4000 | 2 / 1 / 17 (+1.77%) | 2 / 4 / 34 (+1.52%) | 4 / 5 / 51 (+1.60%) |
+   | v15a vs Daanbe, W=4000 | 1 / 2 / 17 (+1.09%) | 7 / 4 / 29 (+0.91%) | 8 / 6 / 46 (+0.97%) |
+   | v12b W=4000 vs Daanbe W=1000 (about equal time) | 5 / 1 / 14 (+0.58%) | 7 / 6 / 27 (+0.99%) | 12 / 7 / 41 (+0.85%) |
+   | v14b W=4000 vs Daanbe W=1000 (about equal time) | 4 / 0 / 16 (+0.77%) | 10 / 6 / 24 (+0.67%) | 14 / 6 / 40 (+0.70%) |
+   | v15a W=4000 vs Daanbe W=1000 (about equal time) | 7 / 4 / 9 (+0.09%) | 14 / 9 / 17 (+0.07%) | 21 / 13 / 26 (+0.08%) |
+   Run-to-run noise estimate: each arm vs v14b on the sizes whose data it did not change, W=1000.
+   | Arm | unchanged sizes | change vs v14b |
+   |---|---|---|
+   | v15a | 9x9; 10x10; both (60 boards) | 15 / 1 / 14 (-0.10%); 16 / 3 / 11 (-0.36%); 31 / 4 / 25 (-0.25%) |
+   | v15b | 5x5; 6x6; 7x7; 8x8; all (150 boards) | 3 / 22 / 5 (+0.13%); 8 / 18 / 4 (-0.29%); 10 / 3 / 17 (+0.50%); 28 / 14 / 18 (-0.19%); 49 / 57 / 44 (-0.04%) |
+   So with no new data at a size, the result there moves by up to 0.5% either way, and by 0.0-0.3% pooled over several sizes. It is
+   a rough estimate, two arms only, and not pure noise: both arms share v14b's seed but not its random stream (more layer files draw more
+   random numbers), and the new data may transfer to the other sizes or take capacity from them.
+   Takeaway: lifetimes at 5x5-8x8 help there. v15a is shorter than v14b at each of those sizes and at both widths (5x5: W=1000
+   only), and at W=1000 by more than v15b's change there: -0.51% (5x5), -0.81% (6x6), -1.52% (7x7), -0.83% (8x8); at W=4000 -0.59% / -1.38% / -0.62% (6x6 / 7x7
+   / 8x8); 81 / 49 / 20 over the 150 boards at W=1000. Part of that is v14b's small loss to v12b at 5x5-7x7 being won back: against v12b it
+   is -0.19% (5x5, 2 / 28 / 0), -0.37% / -0.26% (6x6, W=1000 / 4000), -1.16% / -0.88% (7x7) and -1.06% / -0.77% (8x8), so the gain over v12b is
+   clear at 7x7 and 8x8 and about the size of the noise at 5x5 / 6x6. At 9x9 and 10x10 v15a keeps v14b's gain (-0.10% / -0.36% vs
+   v14b, inside the noise; -0.96% / -1.66% vs v12b), so at W=1000 it is shorter than both v12b and v14b on every dev set;
+   its W=4000 at 9x9 / 10x10 was not run. At 8x8 it is 1.1% / 1.0% longer than Daanbe's net at equal W (v12b 2.2% / 1.75%), and
+   at about equal time (W=4000 vs Daanbe's W=1000) level with it: +0.08%, 21 / 13 / 26. The second round of 9x9/10x10 lifetimes (v15b) adds
+   nothing measurable: at W=1000 -0.04% (9x9) and -0.26% (10x10) vs v14b, at W=4000 -0.55% (9x9, 19 / 3 / 8) and -0.08% (10x10), all about the size
+   of the noise; whether more boards or labels from a stronger beam make no difference is not separated. As in item 13, not separated: the
+   lifetime labels vs the extra positions they bring. One seed each; v15a was picked on these same dev boards.

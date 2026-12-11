@@ -34,21 +34,23 @@ each), following `AGENTS.md`.
   Smoke test and throughput benchmark: `python train/gpu_check.py`.
 
 
-## Current state (Dec 10 2026)
-- Best nets: **v12b** (best at 5x5-8x8) and **v14b** (v12b + lifetime layer sets at 9x9/10x10; 1.3-1.4% shorter than
-  v12b at 10x10, -0.86% at 9x9 W=1000, unchanged at 8x8, +0.4% at 6x6/7x7; one seed). Dev moves/MD, W=1000: v12b 1.324
-  (8x8), 1.324 (9x9), 1.345 (10x10, 30 boards); v14b 1.321 / 1.313 / 1.328.
+## Current state (Dec 11 2026)
+- Best net: **v15a** (v14b + lifetime layer sets at 5x5-8x8; one seed): shorter than v12b and v14b on every dev set at
+  W=1000; vs v12b -0.2% (5x5), -0.4% (6x6), -1.2% (7x7), -1.1% (8x8), -1.0% (9x9), -1.7% (10x10). Dev moves/MD, W=1000:
+  v15a 1.328 / 1.319 / 1.329 / 1.310 / 1.311 / 1.323 (5x5 ... 10x10). Its W=4000 runs exist only at 6x6-8x8 (8x8: 1.297, level
+  with Daanbe's net at equal time). v14b = v12b + lifetime sets at 9x9/10x10; v15b (a second round of those) added nothing
+  measurable. Run-to-run noise is up to about 0.5% at one size.
 - Recipe: ordering-only distillation (`--label-weight 0 --teacher-mode order`): DeepCubeA nets teach 4x4-7x7
   (`--teacher dca:FORK`), Daanbe's 8x8 DeepCubeA net teaches 8x8 (`--teacher-file 8=...`, weights outside the repo),
   the v9/v3 6-net ensemble teaches 10x10; plus same-layer sets (`train/layers.py`, `--layers`): `lay_8x8` (two beams,
   Daanbe-labelled) and lifetime sets (labels from how long a position's line survives in our own beam).
-  Exact commands: `train/data/v12_train.sh`, `v14_train.sh` (local).
-- Report-only numbers (v10, item 7) are in README.md; the report-only evaluation has not been rerun for v12b/v14b.
+  Exact commands: `train/data/v12_train.sh`, `v14_train.sh`, `v15_train.sh` (local).
+- Report-only numbers (v10, item 7) are in README.md; the report-only evaluation has not been rerun for v12b/v14b/v15a.
 - Lessons: width beats lookahead, symmetry views and ensembles at equal cost; the net, not the search, is the
-  bottleneck; fine-grained ranking data gets memorised (v11, v13 lay2), coarse pairs with random subsets do not (v14b);
+  bottleneck; fine-grained ranking data gets memorised (v11, v13 lay2), coarse pairs with random subsets do not (v14b, v15a);
   held-out layer agreement alone does not predict search quality; select only on dev-board search.
 
 ## Experiment log
-Everything else (status history, plan items 1-13 with every result table) is in **`EXPERIMENTS.md`**. Read the relevant
+Everything else (status history, plan items 1-14 with every result table) is in **`EXPERIMENTS.md`**. Read the relevant
 item there before designing or interpreting an experiment. Record each new experiment as the next numbered item at the
 end of `EXPERIMENTS.md` (not here), and keep this file short (Claude Code loads it into every session).

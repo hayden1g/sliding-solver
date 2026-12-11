@@ -80,9 +80,9 @@ replayed; moves/MD, single network, `--amp --blend 0`.
      few moves apart, but a beam ranks a whole layer of positions from different parts of the search. Samples of
      real beam layers (our beam's and the teacher's, side by side), ranked by the teacher, add another 0.6-0.9% at
      8x8 and about 2% at 10x10, a size they do not contain.
-4. Full experiment log, including every negative result, with numbers: `CLAUDE.md` (plan items 3-13).
+4. Full experiment log, including every negative result, with numbers: `EXPERIMENTS.md` (plan items 3-13).
 
-What did not help, or helped little (all measured on dev boards, details in `CLAUDE.md`): 4x network capacity
+What did not help, or helped little (all measured on dev boards, details in `EXPERIMENTS.md`): 4x network capacity
 (1-3% shorter than single seeds, within the seed spread; a 3-net ensemble at equal time did better); a Bellman
 consistency loss; copying DeepCubeA's values (they overestimate uniform boards); same-depth ranking pairs
 (learned, but did not change search; from a few hundred of our own wide-beam solutions they were memorised and
@@ -181,7 +181,7 @@ python train/train.py --exact train/data/exact4.bin --upper train/data/path_6x6.
 
 The current network (v12b) is an ordering-only student: DeepCubeA's networks teach 4x4-7x7, Daanbe's 8x8
 DeepCubeA network teaches 8x8 (plus whole-layer comparisons), and an ensemble of earlier nets teaches 10x10. The
-exact commands for every version are in `CLAUDE.md`; training needs the earlier nets, a local checkout of dph's
+exact commands for every version are in `EXPERIMENTS.md`; training needs the earlier nets, a local checkout of dph's
 DeepCubeA fork and Daanbe's released 8x8 weights. Solving with it, at any size:
 
 ```bash

@@ -1439,3 +1439,85 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    each; not tried without lay2, so its effect on v12b's recipe is unknown. Lifetimes do carry ordering information v12b lacks, by
    Daanbe's judgment, but so did lay2's labels, so this does not show that training on them would help. v12b transfers well to 9x9, a size no
    net trains on: 1.3241, -5.3% vs v10 (29 / 0 / 1).
+13. v14: 10x10 teacher refresh; lifetime sets (Dec 10 2026; one seed each; dev boards only; code at 272acd7, no code changes
+   after it; files `train/data/life_{boards_,}{9x9,10x10}*`, `dev27_*`, `train/models/v14*`, `v12b_eval_v14b*`,
+   `v14a_eval_v14b*`; runners `train/data/v14_all.sh`, `life_run.sh`, `v14_train.sh`, `dev27_run.sh`, reports
+   `v14_train_report.py`, `dev27_report.py`, `v14_replay.py`, local). Two arms, each v12b's recipe with one change: v14a = v12a + v12b
+   as the 10x10 teacher in place of the six v9/v3 nets (v13b's teacher, here without lay2); v14b = v12b plus lifetime layer sets at
+   9x9 and 10x10. New code (272acd7): `train.py --layers-sub K` (train on a fresh random K of each record's positions),
+   `--layers-each` (each `--layers` file drawn independently with probability `--layers-share`, instead of one file per layer step),
+   per-file `layers_loss_*`, `train_layer_pairs` in evals; all six test files passed before the commit.
+   Boards (seeds): TRAINING `gen_data boards 9 400 2709000000000` -> `life_boards_9x9.txt`, `boards 10 400 2710000000000` ->
+   `life_boards_10x10.txt`; new DEV set `boards 10 20 3110000000000` -> `dev2_10x10.txt`. All distinct, no repeats with any other board
+   file in train/data, train/ext, data.
+   Lifetime sets: v12b's own W=1000 beam, every 8th depth, 128 positions per record, label = -(layers the position keeps a
+   descendant in the beam, capped at 64) / 8; no teacher net. "teacher spread" below is therefore in units of 8 layers, not moves.
+   9x9 (42 min): "lifetimes (cap 64): >= 1: 70.0%, >= 4: 40.8%, >= 8: 25.2%, >= 16: 12.5%, >= 32: 5.0%, >= 64: 2.0%; median 2"; "400
+   boards (400 solved) -> 31,014 records x 128; teacher spread within a record: mean 7.5, median 8.0 moves".
+   10x10 (65 min): "lifetimes (cap 64): >= 1: 68.6%, >= 4: 37.9%, >= 8: 22.3%, >= 16: 10.4%, >= 32: 3.9%, >= 64: 1.4%; median 2"; "400
+   boards (400 solved) -> 43,626 records x 128; teacher spread within a record: mean 7.1, median 8.0 moves".
+   Training, 30k steps, seed 0: v14a = v12b's command with `--teacher-ens v12a.pt,v12b.pt`; v14b = v12b's command with `--layers
+   lay_8x8.npz@1.0 life_9x9.npz@0.25 life_10x10.npz@0.25 --layers-each --layers-sub 32` (share 0.5, gap 2 = 16 layers of lifetime;
+   lay_8x8 keeps v12b's share and all its 32 positions). Checkpoint args differ from v12b's only in these (and out). v14a 84.9 min,
+   v14b 109.0 (v12b 90.5). First -> last window: teacher_loss v12b 0.371 -> 0.193, v14a 0.363 -> 0.171, v14b 0.399 -> 0.210;
+   layers_loss_lay_8x8 v12b 0.303 -> 0.029, v14a 0.309 -> 0.028, v14b 0.304 -> 0.041; v14b layers_loss_life_9x9 0.817 -> 0.311,
+   layers_loss_life_10x10 0.816 -> 0.296.
+   End of training, grand_pairs / child_pairs / child_top1 (v12b and v14a = `--eval-only` with v14b's arguments; v12b's reproduces its
+   logged last eval):
+   | File (teacher) | v12b | v14a | v14b |
+   |---|---|---|---|
+   | exact 4x4 | 0.922 / 0.935 / 0.894 | 0.923 / 0.938 / 0.893 | 0.918 / 0.935 / 0.915 |
+   | dca_5x5 | 0.889 / 0.919 / 0.927 | 0.886 / 0.920 / 0.914 | 0.888 / 0.920 / 0.918 |
+   | dca_6x6 | 0.925 / 0.935 / 0.916 | 0.924 / 0.938 / 0.917 | 0.915 / 0.932 / 0.910 |
+   | dca_7x7 | 0.912 / 0.918 / 0.903 | 0.911 / 0.918 / 0.903 | 0.913 / 0.916 / 0.894 |
+   | op2_6x6 | 0.912 / 0.928 / 0.912 | 0.909 / 0.927 / 0.907 | 0.907 / 0.922 / 0.904 |
+   | op2_7x7 | 0.899 / 0.913 / 0.895 | 0.893 / 0.909 / 0.887 | 0.902 / 0.907 / 0.884 |
+   | op3_6x6 | 0.918 / 0.933 / 0.912 | 0.922 / 0.932 / 0.909 | 0.917 / 0.928 / 0.910 |
+   | op3_7x7 | 0.893 / 0.914 / 0.897 | 0.897 / 0.913 / 0.901 | 0.893 / 0.911 / 0.883 |
+   | dca_8x8 (Daanbe) | 0.928 / 0.935 / 0.915 | 0.928 / 0.934 / 0.925 | 0.932 / 0.939 / 0.930 |
+   | op_8x8 (Daanbe) | 0.928 / 0.911 / 0.855 | 0.929 / 0.914 / 0.858 | 0.925 / 0.904 / 0.838 |
+   | op2_8x8 (Daanbe) | 0.925 / 0.922 / 0.913 | 0.921 / 0.924 / 0.911 | 0.922 / 0.921 / 0.909 |
+   | 10x10 (v9/v3 6-net ensemble: v12b's and v14b's teacher) | 0.857 / 0.857 / 0.712 | 0.852 / 0.855 / 0.709 | 0.833 / 0.831 / 0.685 |
+   (v14a against its own 10x10 teacher, v12a + v12b: 0.990 / 0.992 / 0.891.) Layer files, layer_pairs held-out / on training records
+   (layer_top held-out); the lifetimes come from v12b's own beam, which its score selected, so v12b's numbers there are flattered, and
+   only v14b trained on them:
+   | File | v12b | v14a | v14b |
+   |---|---|---|---|
+   | lay_8x8 | 0.975 / 0.989 (0.638) | 0.975 / 0.989 (0.635) | 0.973 / 0.983 (0.637) |
+   | life_9x9 | 0.844 / 0.838 (0.577) | 0.728 / 0.729 (0.433) | 0.817 / 0.865 (0.524) |
+   | life_10x10 | 0.832 / 0.826 (0.556) | 0.706 / 0.704 (0.411) | 0.832 / 0.870 (0.528) |
+   (v14b's held-out layer_pairs on the lifetime files rise through training, 0.649 -> 0.817 and 0.674 -> 0.832, and end 0.04-0.05 under
+   its training records'; v13 on lay2: 0.2 under.)
+   Search, single nets, `--amp --blend 0`, default retry (v10 = dev18 / dev26, v12b = dev25 / dev26 / here on dev2_10x10 and at W=4000
+   on dev_9x9 and dev2_10x10). W=4000 at 9x9/10x10 for v12b and for the v14 nets shorter than it at W=1000 on 9x9 + 10x10 combined:
+   v14b only. All boards solved and 0 retried in every run; all solutions replayed (`dev27_report.py`, and by separate code in
+   `v14_replay.py`). moves/MD (s/board):
+   | Run | dev_8x8 (20) | dev2_8x8 (40) | 8x8 combined (60) | dev_9x9 (30) | dev_10x10 (10) | dev2_10x10 (20) | 10x10 combined (30) | dev_6x6 (30) | dev_7x7 (30) |
+   |---|---|---|---|---|---|---|---|---|---|
+   | v10 W=1000 | 1.3888 (4.20) | 1.3809 (3.46) | 1.3836 (3.71) | 1.3983 (6.97) | 1.4016 (13.23) | | | 1.3343 (1.02) | 1.3674 (2.13) |
+   | v12b W=1000 | 1.3287 (4.08) | 1.3223 (3.36) | 1.3244 (3.60) | 1.3241 (6.95) | 1.3546 (12.75) | 1.3405 (11.69) | 1.3452 (12.04) | 1.3241 (1.04) | 1.3444 (2.14) |
+   | v14a W=1000 | 1.3229 (3.97) | 1.3194 (3.31) | 1.3205 (3.53) | 1.3322 (6.55) | 1.3674 (12.80) | 1.3729 (12.10) | 1.3711 (12.33) | 1.3260 (1.02) | 1.3353 (2.09) |
+   | v14b W=1000 | 1.3229 (4.03) | 1.3204 (3.36) | 1.3213 (3.58) | 1.3127 (7.35) | 1.3275 (12.43) | 1.3278 (11.80) | 1.3277 (12.01) | 1.3299 (1.03) | 1.3493 (2.14) |
+   | v12b W=4000 | | | | 1.3024 (25.63) | 1.3285 (39.98) | 1.3260 (38.31) | 1.3268 (38.87) | | |
+   | v14b W=4000 | | | | 1.3039 (25.95) | 1.3070 (39.38) | 1.3088 (38.79) | 1.3082 (38.99) | | |
+   (v14a and v14b both sum to 8,710 moves on dev_8x8, with different lengths on all 20 boards, checked.) Mean moves, 30 10x10 boards,
+   W=1000 / W=4000: v12b 864.03 / 852.23, v14b 852.77 / 840.23, v14a 880.63; dev_9x9: v12b 625.87 / 615.60, v14b 620.47 / 616.33, v14a
+   629.67; 60 8x8 boards, W=1000: v14a 433.80, v14b 434.03, v12b 435.07. Shorter / equal / longer (change in summed moves):
+   | Comparison | dev_8x8 | dev2_8x8 | 8x8 combined | dev_9x9 | dev_10x10 | dev2_10x10 | 10x10 combined | 9x9 + 10x10 (60) | dev_6x6 | dev_7x7 |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | v14a vs v12b, W=1000 | 9 / 2 / 9 (-0.43%) | 21 / 4 / 15 (-0.22%) | 30 / 6 / 24 (-0.29%) | 9 / 2 / 19 (+0.61%) | 3 / 0 / 7 (+0.94%) | 0 / 1 / 19 (+2.42%) | 3 / 1 / 26 (+1.92%) | 12 / 3 / 45 (+1.37%) | 6 / 13 / 11 (+0.15%) | 19 / 4 / 7 (-0.68%) |
+   | v14b vs v12b, W=1000 | 9 / 4 / 7 (-0.43%) | 19 / 5 / 16 (-0.14%) | 28 / 9 / 23 (-0.24%) | 21 / 2 / 7 (-0.86%) | 9 / 0 / 1 (-2.00%) | 13 / 3 / 4 (-0.95%) | 22 / 3 / 5 (-1.30%) | 43 / 5 / 12 (-1.12%) | 2 / 17 / 11 (+0.44%) | 12 / 2 / 16 (+0.36%) |
+   | v14b vs v14a, W=1000 | 8 / 0 / 12 (+0.00%) | 15 / 8 / 17 (+0.08%) | 23 / 8 / 29 (+0.05%) | 22 / 3 / 5 (-1.46%) | 9 / 0 / 1 (-2.91%) | 20 / 0 / 0 (-3.29%) | 29 / 0 / 1 (-3.16%) | 51 / 3 / 6 (-2.45%) | 5 / 15 / 10 (+0.29%) | 9 / 0 / 21 (+1.05%) |
+   | v14b vs v12b, W=4000 | | | | 11 / 6 / 13 (+0.12%) | 9 / 0 / 1 (-1.62%) | 18 / 0 / 2 (-1.30%) | 27 / 0 / 3 (-1.41%) | 38 / 6 / 16 (-0.77%) | | |
+   | v12b W=4000 vs W=1000 | | | | 26 / 1 / 3 (-1.64%) | 8 / 1 / 1 (-1.93%) | 15 / 2 / 3 (-1.08%) | 23 / 3 / 4 (-1.37%) | 49 / 4 / 7 (-1.48%) | | |
+   | v14b W=4000 vs W=1000 | | | | 19 / 2 / 9 (-0.67%) | 8 / 1 / 1 (-1.55%) | 16 / 2 / 2 (-1.43%) | 24 / 3 / 3 (-1.47%) | 43 / 5 / 12 (-1.13%) | | |
+   Takeaway: the lifetime sets help at 10x10: v14b is 1.30% / 1.41% shorter than v12b at W=1000 / W=4000 (22 / 3 / 5 and 27 / 0 / 3 on 30
+   boards), on both dev sets and at no extra search cost; at W=1000 it matches v12b at W=4000 (852.77 vs 852.23 moves) at about a third
+   of the time. At 9x9 the gain shows only at W=1000 (-0.86%, 21 / 2 / 7) and is gone at W=4000 (+0.12%, 11 / 6 / 13). 8x8 is unchanged
+   (-0.24%, 28 / 9 / 23); 6x6 (+0.44%, 2 / 17 / 11) and 7x7 (+0.36%, 12 / 2 / 16) are slightly longer, so v14b is better only at the large
+   sizes. v14b's layer loss generalizes (held-out lifetime pairs close to training ones), unlike v11's and v13's, but held-out lifetime
+   pairs do not track search: v12b scores as high or higher on them and searches worse. Not separated: the lifetime labels themselves vs
+   the 9x9/10x10 positions they bring into training (v12b sees no 9x9 and little 10x10). The v12a + v12b teacher is worse at 10x10: v14a is
+   +1.92% vs v12b (3 / 1 / 26) and +0.61% at 9x9 (9 / 2 / 19), though it copies that teacher almost exactly (grand_pairs 0.990); on dev_10x10
+   it lands between its two teachers (v12a 1.3811, v14a 1.3674, v12b 1.3546). Its -0.68% at 7x7 and -0.29% at 8x8 are small. One seed each,
+   with no seed spread known for v12b's recipe, so the gains of about 1% still need more seeds.

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sliding puzzle solver</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #e3e1da;
+    --accent: #2f6f5e; --accent-ink: #ffffff; --tile: #2f6f5e; --tile-ink: #ffffff; --home: #a9cbbf; --bad: #a33a2c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151614; --panel: #1e201d; --ink: #ecebe6; --muted: #9a9890; --line: #33352f;
+            --accent: #5fb39a; --accent-ink: #0f1a16; --tile: #3f8a75; --tile-ink: #f4f7f5; --home: #2c4a40; --bad: #e07a6a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  label { font-weight: 600; font-size: 13px; display: block; margin-bottom: 6px; }
+  textarea { width: 100%; min-height: 84px; resize: vertical; font: 14px/1.4 ui-monospace, Consolas, monospace;
+             padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-top: 14px; }
+  .widths { display: flex; gap: 6px; flex-wrap: wrap; }
+  .widths button { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 8px;
+                   padding: 7px 11px; cursor: pointer; font: inherit; font-size: 13px; text-align: left; }
+  .widths button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .widths small { display: block; color: var(--muted); font-size: 11px; }
+  input[type=number] { width: 96px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line);
+                       background: var(--bg); color: var(--ink); font: inherit; }
+  .go { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 8px; padding: 10px 20px;
+        font: inherit; font-weight: 600; cursor: pointer; }
+  .go:disabled { opacity: .5; cursor: default; }
+  .ghost { background: transparent; border: 1px solid var(--line); color: var(--ink); border-radius: 8px; padding: 9px 14px; font: inherit; cursor: pointer; }
+  .msg { margin-top: 10px; font-size: 13px; color: var(--muted); min-height: 1.5em; }
+  .msg.bad { color: var(--bad); }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 12px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .stat { background: var(--bg); border-radius: 8px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 20px; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .sol { font: 13px/1.5 ui-monospace, Consolas, monospace; word-break: break-all; background: var(--bg);
+         border-radius: 8px; padding: 10px; max-height: 140px; overflow: auto; }
+  .viewer { display: grid; grid-template-columns: minmax(0, 360px) 1fr; gap: 18px; margin-top: 16px; align-items: start; }
+  @media (max-width: 640px) { .viewer { grid-template-columns: 1fr; } }
+  .board { display: grid; gap: 3px; aspect-ratio: 1; width: 100%; }
+  .board div { display: flex; align-items: center; justify-content: center; border-radius: 4px; background: var(--tile);
+               color: var(--tile-ink); font-weight: 600; user-select: none; }
+  .board div.home { background: var(--home); color: var(--ink); }
+  .board div.blank { background: transparent; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=range] { width: 100%; margin: 10px 0; accent-color: var(--accent); }
+  .hidden { display: none; }
+  footer { color: var(--muted); font-size: 12.5px; margin-top: 28px; }
+  footer a { color: inherit; }
+  .device { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sliding puzzle solver</h1>
+  <p class="sub">Short (not guaranteed optimal) solutions for any square sliding puzzle, from 3x3 up. A small neural network
+    guides a beam search, all running in your browser.</p>
+
+  <section class="panel">
+    <label for="scr">Scramble</label>
+    <textarea id="scr" spellcheck="false" placeholder="e.g. 4 24 18 10 29 8/6 9 32 21 7 14/11 33 15 2 13 28/35 3 31 30 22 25/23 17 0 20 34 1/12 5 27 26 16 19"></textarea>
+    <div class="msg" id="parsemsg">Rows separated by "/" (or new lines), tiles by spaces, 0 = blank. Goal: 1, 2, 3, ... with the blank bottom-right.</div>
+
+    <div class="row">
+      <div>
+        <label>Beam width <span class="device" id="device">(starting…)</span></label>
+        <div class="widths" id="widths"></div>
+      </div>
+      <div>
+        <label for="customW">Custom</label>
+        <input id="customW" type="number" min="10" max="64000" step="10" placeholder="width">
+      </div>
+    </div>
+    <div class="row">
+      <button class="go" id="solve" disabled>Solve</button>
+      <button class="ghost hidden" id="cancel">Cancel</button>
+    </div>
+    <div class="bar hidden" id="bar"><div></div></div>
+    <div class="msg" id="runmsg"></div>
+  </section>
+
+  <section class="panel hidden" id="result">
+    <div class="stats">
+      <div class="stat"><b id="sLen">–</b><span>moves</span></div>
+      <div class="stat"><b id="sMd">–</b><span>Manhattan distance</span></div>
+      <div class="stat"><b id="sRatio">–</b><span>moves / MD</span></div>
+      <div class="stat"><b id="sTime">–</b><span>time (width <span id="sW"></span>)</span></div>
+    </div>
+    <label>Solution <button class="ghost" id="copy" style="padding:3px 10px;font-size:12px;margin-left:6px">Copy</button></label>
+    <div class="sol" id="sol"></div>
+    <p class="device">Letters are the direction the tile moves: U up, D down, L left, R right. Every solution is replayed
+      to the solved board before it is shown.</p>
+    <div class="viewer">
+      <div class="board" id="board"></div>
+      <div>
+        <div class="controls">
+          <button class="ghost" id="first">⏮</button>
+          <button class="ghost" id="prev">◀</button>
+          <button class="ghost" id="play">Play</button>
+          <button class="ghost" id="next">▶</button>
+          <button class="ghost" id="last">⏭</button>
+        </div>
+        <input type="range" id="step" min="0" value="0">
+        <div class="device">Move <span id="stepn">0</span> / <span id="stepTot">0</span> · speed
+          <select id="speed"><option value="250">slow</option><option value="80" selected>normal</option><option value="20">fast</option><option value="4">very fast</option></select></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    How it works: like DeepCubeA, a network estimates which positions are closer to solved and a search follows it; here
+    it is one small convolutional network for every board size, trained to rank positions, and a wide beam search keeps
+    the best few hundred to few thousand positions at every move. A wider beam gives shorter solutions and takes longer.
+    <br><br>
+    Code and full experiment log: <a href="https://github.com/hayden1g/sliding-solver">github.com/hayden1g/sliding-solver</a>.
+    The network learned in part from DeepCubeA's 5x5-7x7 networks (Agostinelli et al., via dph's fork) and from Daanbe's
+    8x8 DeepCubeA network, used with his permission.
+  </footer>
+</main>
+
+<script type="module">
+import { parseBoard, isSolvable, manhattan, replay, isGoal, LET } from "./solver.mjs";
+
+const $ = id => document.getElementById(id);
+const PRESETS = [100, 300, 1000, 4000];
+let W = 300, posPerSec = 0, parsed = null, running = false;
+const worker = new Worker("worker.js", { type: "module" });
+
+function estSeconds(w, md) {
+  // positions scored ~ 3 children x width x solution length (~1.35 x MD); plus a fixed per-layer overhead
+  if (!posPerSec || !md) return null;
+  const len = 1.35 * md;
+  return (3 * w * len) / posPerSec + 0.004 * len;
+}
+const fmt = s => s == null ? "" : s < 1 ? "<1 s" : s < 90 ? `~${Math.round(s)} s` : `~${Math.round(s / 60)} min`;
+
+function renderWidths() {
+  const md = parsed ? manhattan(parsed.board, parsed.n) : null;
+  $("widths").innerHTML = "";
+  for (const w of PRESETS) {
+    const b = document.createElement("button");
+    b.setAttribute("aria-pressed", String(w === W && !$("customW").value));
+    const e = estSeconds(w, md);
+    b.innerHTML = `${w}<small>${e != null ? fmt(e) : ["fastest", "fast", "good", "best"][PRESETS.indexOf(w)]}</small>`;
+    b.onclick = () => { W = w; $("customW").value = ""; renderWidths(); };
+    $("widths").appendChild(b);
+  }
+}
+$("customW").oninput = () => { const v = +$("customW").value; if (v >= 10) W = Math.min(64000, Math.round(v)); renderWidths(); };
+
+function parseInput() {
+  const txt = $("scr").value.trim().replace(/\r?\n+/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "");
+  const m = $("parsemsg");
+  parsed = null;
+  if (!txt) { m.className = "msg"; m.textContent = 'Rows separated by "/" (or new lines), tiles by spaces, 0 = blank.'; renderWidths(); updateButton(); return; }
+  try {
+    const p = parseBoard(txt);
+    if (!isSolvable(p.board, p.n)) throw new Error("this position is not solvable (it is an odd permutation away from the goal)");
+    parsed = p;
+    m.className = "msg";
+    m.textContent = `${p.n}x${p.n} board, Manhattan distance ${manhattan(p.board, p.n)}.`;
+  } catch (e) { m.className = "msg bad"; m.textContent = e.message; }
+  renderWidths(); updateButton();
+}
+$("scr").oninput = parseInput;
+function updateButton() { $("solve").disabled = !parsed || running || !posPerSec; }
+
+worker.onmessage = ({ data }) => {
+  if (data.type === "ready") { $("device").textContent = `(running on ${data.backend})`; worker.postMessage({ type: "bench" }); }
+  else if (data.type === "bench") { posPerSec = data.posPerSec; renderWidths(); updateButton(); }
+  else if (data.type === "progress") {
+    const tot = Math.max(data.depth + 1, 1.35 * data.md);
+    $("bar").firstElementChild.style.width = `${Math.min(99, 100 * data.depth / tot)}%`;
+    $("runmsg").textContent = `Searching… depth ${data.depth}${isFinite(data.best) ? `, best so far ${data.best} moves` : ""} · ${data.elapsed.toFixed(1)} s`;
+  } else if (data.type === "done") finish(data.result, data.W);
+  else if (data.type === "cancelled") { stop(); $("runmsg").textContent = "Cancelled."; }
+  else if (data.type === "error") {
+    stop(); $("runmsg").className = "msg bad"; $("runmsg").textContent = "Error: " + data.message;
+    if (!posPerSec) $("device").textContent = "(could not start)";
+  }
+};
+worker.postMessage({ type: "init" });
+
+$("solve").onclick = () => {
+  if (!parsed) return;
+  running = true; updateButton();
+  $("cancel").classList.remove("hidden"); $("bar").classList.remove("hidden");
+  $("bar").firstElementChild.style.width = "0";
+  $("runmsg").className = "msg"; $("runmsg").textContent = "Starting…";
+  worker.postMessage({ type: "solve", n: parsed.n, board: parsed.board, W });
+  solving = parsed;
+};
+let solving = null;
+$("cancel").onclick = () => worker.postMessage({ type: "cancel" });
+function stop() { running = false; updateButton(); $("cancel").classList.add("hidden"); $("bar").classList.add("hidden"); }
+
+function finish(r, usedW) {
+  stop();
+  if (!r) { $("runmsg").className = "msg bad"; $("runmsg").textContent = "No solution found within the depth limit; try a wider beam."; return; }
+  const end = replay(solving.board, solving.n, r.moves);
+  if (!end || !isGoal(end)) { $("runmsg").className = "msg bad"; $("runmsg").textContent = "Internal error: the solution did not replay."; return; }
+  $("runmsg").textContent = usedW !== W ? `Not solved at width ${W}; solved on retry at width ${usedW}.` : "";
+  $("sLen").textContent = r.length; $("sMd").textContent = r.md;
+  $("sRatio").textContent = r.md ? (r.length / r.md).toFixed(3) : "–";
+  $("sTime").textContent = r.seconds < 10 ? r.seconds.toFixed(1) + " s" : Math.round(r.seconds) + " s";
+  $("sW").textContent = usedW;
+  $("sol").textContent = r.moves || "(already solved)";
+  $("result").classList.remove("hidden");
+  setupViewer(solving, r.moves);
+}
+$("copy").onclick = () => navigator.clipboard?.writeText($("sol").textContent);
+
+// ---------- replay viewer ----------
+let V = null, timer = null;
+function setupViewer(p, moves) {
+  const states = [p.board.slice()];
+  let b = p.board.slice();
+  for (const ch of moves) { b = replay(b, p.n, ch); states.push(b); }
+  V = { n: p.n, states, i: 0 };
+  const el = $("board");
+  el.style.gridTemplateColumns = `repeat(${p.n}, 1fr)`;
+  el.style.fontSize = `${Math.max(9, Math.round(150 / p.n))}px`;
+  el.innerHTML = "";
+  for (let i = 0; i < p.n * p.n; i++) el.appendChild(document.createElement("div"));
+  $("step").max = moves.length; $("stepTot").textContent = moves.length;
+  show(0);
+}
+function show(i) {
+  pause();
+  draw(i);
+}
+function draw(i) {
+  V.i = Math.max(0, Math.min(V.states.length - 1, i));
+  const s = V.states[V.i], cells = $("board").children;
+  for (let k = 0; k < s.length; k++) {
+    const t = s[k], c = cells[k];
+    c.textContent = t || "";
+    c.className = t === 0 ? "blank" : t === k + 1 ? "home" : "";
+  }
+  $("step").value = V.i; $("stepn").textContent = V.i;
+}
+function pause() { clearInterval(timer); timer = null; $("play").textContent = "Play"; }
+$("step").oninput = () => show(+$("step").value);
+$("first").onclick = () => show(0);
+$("last").onclick = () => show(V.states.length - 1);
+$("prev").onclick = () => show(V.i - 1);
+$("next").onclick = () => show(V.i + 1);
+$("play").onclick = () => {
+  if (timer) return pause();
+  if (V.i >= V.states.length - 1) draw(0);
+  $("play").textContent = "Pause";
+  timer = setInterval(() => { if (V.i >= V.states.length - 1) pause(); else draw(V.i + 1); }, +$("speed").value);
+};
+$("speed").onchange = () => { if (timer) { pause(); $("play").click(); } };
+renderWidths();
+</script>
+</body>
+</html>

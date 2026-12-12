@@ -51,7 +51,8 @@ teacher whose values are coherent across a layer (Daanbe's 8x8 net: correlation 
 solutions; the released 7x7 net: 0.94, which is why copying its values hurt). Records of boards with id % 10 == 1 are
 held out; evals report layer_pairs (pairs ordered as the teacher), layer_top (overlap of the best quarter) and
 train_layer_pairs (layer_pairs on training records). --layers-sub K trains on a fresh random K of each drawn record's
-M positions (large records, less to memorize); --layers-each draws every file independently.
+M positions (large records, less to memorize); --layers-each draws every file independently. FILE.npz@w@gap gives
+one file its own gap (in its teacher's units), e.g. a coarser one for a file whose positions are close together.
 Validation (every --eval-every steps, and at the end):
   * held-out exact boards (split by board id): MAE of the net vs MAE of MD+LC,
   * held-out upper-bound boards: how often the net predicts above a known solution length (provably wrong),
@@ -176,9 +177,9 @@ class RankSource:
 class LayerSource:
     """Same-layer records from layers.py: cells (R, M, N), teacher values t (R, M), board (R,)."""
 
-    def __init__(self, path, device, w, val_cap=2000):
+    def __init__(self, path, device, w, val_cap=2000, gap=None):
         z = np.load(path)
-        self.path, self.n, self.w = path, int(z["n"]), w
+        self.path, self.n, self.w, self.gap = path, int(z["n"]), w, gap  # gap None: --layers-gap
         va = z["board"] % 10 == 1
         to = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(device)  # noqa: E731
         self.cells, self.t = to(z["cells"][~va]), to(z["t"][~va]).float()
@@ -190,7 +191,7 @@ class LayerSource:
             sys.exit(f"layer file {path}: no training records (empty file, or every record is a validation board)")
         self.m = self.cells.shape[1]
         print(f"layer {os.path.basename(path)}: {self.n}x{self.n}, train {len(self.cells):,} records x {self.m}, "
-              f"val {len(k):,}, weight {w}")
+              f"val {len(k):,}, weight {w}" + (f", gap {gap:g}" if gap is not None else ""))
 
     def batch(self, recs, gen, sub=0):
         """recs random training records; with 0 < sub < M, a fresh random sub of each record's M positions."""
@@ -384,9 +385,10 @@ def evaluate(net, sources, korf, device, rank=None, rank_blend=0.05, teachers=No
     for L in (layers or []):
         if len(L.vcells):
             with torch.no_grad():
-                d = layer_agreement(layer_scores(net, L.vcells, L.n, bs=64), L.vt, layers_gap)
+                lg = layers_gap if L.gap is None else L.gap
+                d = layer_agreement(layer_scores(net, L.vcells, L.n, bs=64), L.vt, lg)
                 tc, tt = L.train_sample()   # the same on training records: a gap to held-out = memorized records
-                d["train_layer_pairs"] = layer_agreement(layer_scores(net, tc, L.n, bs=64), tt, layers_gap)["layer_pairs"]
+                d["train_layer_pairs"] = layer_agreement(layer_scores(net, tc, L.n, bs=64), tt, lg)["layer_pairs"]
                 m[f"layers_{L.n}x{L.n}_{os.path.splitext(os.path.basename(L.path))[0]}"] = d
     if korf is not None:
         cells, opt, mdlc = korf
@@ -431,7 +433,7 @@ def main():
     ap.add_argument("--teacher-tau", type=float, default=1.0, help="order mode: logistic temperature, in moves")
     ap.add_argument("--teacher-file", nargs="*", default=[],
                     help="SIZE=PATH/model_state_dict.pt: a released DeepCubeA-style checkpoint as that size's teacher")
-    ap.add_argument("--layers", nargs="*", default=[], help="same-layer sets from layers.py, FILE.npz@weight")
+    ap.add_argument("--layers", nargs="*", default=[], help="same-layer sets from layers.py: FILE.npz[@weight[@gap]] (gap overrides --layers-gap for that file)")
     ap.add_argument("--layers-share", type=float, default=0.5, help="probability that a step adds a layer-set batch")
     ap.add_argument("--layers-sub", type=int, default=0,
                     help="train on a fresh random subset of this many positions of each drawn record (0 = all M)")
@@ -462,8 +464,14 @@ def main():
     sources = [Source(p, "exact", device) for p in args.exact] + \
               [Source(q, "upper", device, under=w) for q, w in map(split_w, args.upper)]
     rank = [RankSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0), args.rank)]
-    layers = [LayerSource(q, device, w) for q, w in map(lambda p: split_w(p) if "@" in os.path.basename(p) else (p, 1.0),
-                                                        args.layers)]
+    def layer_spec(p):  # FILE.npz, FILE.npz@weight or FILE.npz@weight@gap
+        name = os.path.basename(p)
+        parts = name.split("@")
+        if len(parts) > 3:
+            sys.exit(f"--layers {p}: expected FILE.npz[@weight[@gap]]")
+        return (p[:len(p) - len(name)] + parts[0], float(parts[1]) if len(parts) > 1 else 1.0,
+                float(parts[2]) if len(parts) > 2 else None)
+    layers = [LayerSource(q, device, w, gap=gp) for q, w, gp in map(layer_spec, args.layers)]
     teachers = {}
     ens_sizes = set()
     if args.teacher_ens:
@@ -604,7 +612,7 @@ def main():
             lcells, ltea = L.batch(max(1, args.bs // k), gen, args.layers_sub)
             hl = layer_scores(net, lcells, L.n, bs=len(lcells))
             l1, _ = order_pairs_loss(hl, ltea, torch.ones_like(ltea, dtype=torch.bool), tau=args.teacher_tau,
-                                     gap=args.layers_gap)
+                                     gap=args.layers_gap if L.gap is None else L.gap)
             loss = loss + L.w * l1
             ll = l1 if ll is None else ll + l1
             lay_by[L.path] = lay_by.get(L.path, [0.0, 0]); lay_by[L.path][0] += l1.item(); lay_by[L.path][1] += 1

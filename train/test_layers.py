@@ -9,6 +9,8 @@
    same board, including parents whose child was kept as another parent's copy; the search itself is unchanged
 6. lifetimes: equal to a direct recursion over the links, with the cap and the end-of-search rule
 7. build --life with a network teacher and with --teacher life; the life report; training on a lifetime file
+8. --layers-sub, --layers-each, per-file losses
+9. --layers FILE.npz@weight@gap: a file's own gap
 """
 import json
 import os
@@ -319,4 +321,22 @@ m = json.load(open(o.replace(".pt", "_log.json")))[-1]
 assert m["layers_loss_lay"] > 0 and m["layers_loss_life_l"] > 0, m      # both files drawn, logged separately
 assert "train_layer_pairs" in m["layers_4x4_lay"], m
 print("8. --layers-sub (distinct positions of one record, own labels), --layers-each, per-file losses: ok")
+
+# 9 ---------------------------------------------------------------------------------------------------------------
+# FILE.npz@weight@gap: a file's own gap is used for its loss and its evals (a huge gap leaves no pairs: loss 0, NaN pairs)
+o = os.path.join(tmp, "gap.pt")
+r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps", "4", "--eval-every", "4", "--bs", "32",
+                    "--ch", "8", "--blocks", "1", "--device", "cpu", "--label-weight", "0", "--layers", npz + "@1@1e9",
+                    npz4 + "@0.25", "--layers-share", "1", "--layers-each", "--layers-gap", "0.5", "--out", o],
+                   capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+assert "weight 1.0, gap 1e+09" in r.stdout and "weight 0.25\n" in r.stdout
+m = json.load(open(o.replace(".pt", "_log.json")))[-1]
+assert m["layers_loss_lay"] == 0 and m["layers_loss_life_l"] > 0, m
+assert m["layers_4x4_lay"]["layer_pairs"] != m["layers_4x4_lay"]["layer_pairs"]          # NaN: no pair clears the gap
+assert m["layers_4x4_life_l"]["layer_pairs"] == m["layers_4x4_life_l"]["layer_pairs"]
+r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps", "1", "--device", "cpu", "--layers",
+                    npz + "@1@2@3", "--out", o], capture_output=True, text=True)
+assert r.returncode != 0 and "expected FILE.npz" in r.stderr
+print("9. --layers FILE.npz@weight@gap: ok")
 print("all passed")

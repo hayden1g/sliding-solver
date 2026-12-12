@@ -39,6 +39,7 @@ from model import load as load_model  # noqa: E402
 LET = "UDLR"
 DR = [1, -1, 0, 0]
 DC = [0, 0, 1, -1]
+PF_ALPHAS = (1.0, 1.25, 1.5, 2.0)  # prefilter multiples reported by --prefilter-check
 KMUL = -7046029254386353131  # 0x9E3779B97F4A7C15 as int64: separates hash keys of different boards
 
 
@@ -158,6 +159,20 @@ class Searcher:
         self.record_top = 0          # if > 0, solve_batch keeps each layer's best record_top positions per board in self.tops
         self.record_every = 1        # with record_top: only depths that are multiples of this (None for the others)
         self.keep_links = False      # if True, solve_batch keeps every layer's (parent, child, board) links in self.links
+        # Prefilter: the network normally scores every child of a layer (~2.7 per kept position). With prefilter = a
+        # (>= 1), a board's children are first ranked by a cheap proxy, and only the best
+        # ceil(a * W) are scored; the layer's W are then chosen among those by the network's score as usual.
+        #   proxy "parent": the parent's score + c * (the move's change in Manhattan distance, +1 / -1), with c fitted
+        #                   per board from the children scored so far; no extra network call. A state reached from
+        #                   several parents takes the lowest of their proxies.
+        #   proxy "net":    the score of a second, cheaper network (proxy_net) on every child: a cascade
+        self.prefilter = 0.0
+        self.proxy = "parent"
+        self.proxy_net = None
+        self.n_proxy = 0              # positions scored by proxy_net
+        self.prefilter_check = False  # score every child as usual, and count how many of each layer's kept W the
+        self.pf_stats = {}            # prefilter would have passed at a = PF_ALPHAS: {a: [passed, kept]}
+        self.n_scored = 0             # positions scored by the network in solve_batch (all calls)
         self.amp, self.blend, self.chunk = amp and device == "cuda", blend, chunk
         g = torch.Generator().manual_seed(seed + n)
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
@@ -241,6 +256,28 @@ class Searcher:
         dev = P - (sums / cnt)[:, g]
         ss = torch.zeros_like(sums).index_add_(1, g, dev * dev)
         return (sums / cnt)[:, g], (ss / (cnt - 1).clamp(min=1)).sqrt()[:, g]
+
+    def proxy_scores(self, cells):
+        """proxy_net's value for each position."""
+        m, C = len(cells), self.chunk
+        pad = (-m) % C
+        if pad:
+            cells = torch.cat([cells, self.goal[None].expand(pad, -1)])
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
+            out = [self.proxy_net(cells[i:i + C], self.n)[0].float() for i in range(0, len(cells), C)]
+        return torch.cat(out)[:m]
+
+    @staticmethod
+    def _rank(key, hh, cb, B):
+        """Rank of every position within its board by (key, hash): 0 = lowest key."""
+        o0 = torch.argsort(hh, stable=True)
+        o1 = o0[torch.argsort(key[o0], stable=True)]
+        o = o1[torch.argsort(cb[o1], stable=True)]
+        bs = cb[o]
+        counts = torch.bincount(bs, minlength=B)
+        rank = torch.empty_like(o)
+        rank[o] = torch.arange(len(o), device=o.device) - (torch.cumsum(counts, 0) - counts)[bs]
+        return rank, counts
 
     def score(self, cells, groups=None):
         if self.heuristic == "md2":
@@ -350,6 +387,26 @@ class Searcher:
         self.links = []      # per layer (keep_links): (parent index in the previous layer, child index in this layer)
                              # for every parent that generated a kept position, and the kept positions' board ids
         recent = [(bid, h)]  # (board ids, hashes) of the last seen_layers stored layers
+        pre = float(self.prefilter or 0.0)
+        use_px = pre > 0 or self.prefilter_check
+        by_parent = use_px and self.proxy == "parent"
+        if use_px:
+            if 0 < pre < 1:
+                raise ValueError("prefilter must be >= 1 (a multiple of the beam width)")
+            if pre and self.prefilter_check:
+                raise ValueError("prefilter_check measures the unfiltered beam: run it without prefilter")
+            if self.heuristic != "net" or len(self.nets) != 1 or self.blend:
+                raise ValueError("prefilter needs a single network scorer and blend 0")
+            if self.keep_links:
+                raise ValueError("prefilter cannot be combined with keep_links")
+            if self.proxy not in ("parent", "net") or (self.proxy == "net" and self.proxy_net is None):
+                raise ValueError("proxy must be 'parent', or 'net' with proxy_net set")
+        if by_parent:
+            pv = self.score(cells, bid)      # scores of the stored layer's positions
+            self.n_scored += B
+            # per-board running sums of (child score - parent score) by sign of dMD: n+, sum+, n-, sum-
+            fit = torch.zeros(B, 4, dtype=torch.float64, device=dev)
+            cscale = torch.ones(B, device=dev)
         g = 0
         while True:
             lim = torch.minimum(torch.tensor(best_len, device=dev) - 1, caps_t)
@@ -359,6 +416,13 @@ class Searcher:
                 break
             ch, nz, z0, hh, par, mv = self.expand(cells[idx], z[idx], prev[idx], h[idx])
             cb = bid[idx][par]
+            if by_parent:
+                # the moved tile now sits in the parent's blank cell z0; it came from nz
+                t = ch[torch.arange(len(par), device=dev), z0].long()
+                gr, gc = (t - 1) // self.n, (t - 1) % self.n
+                dmd = ((gr - z0 // self.n).abs() + (gc - z0 % self.n).abs()
+                       - (gr - nz // self.n).abs() - (gc - nz % self.n).abs())
+                px = pv[idx[par]] + cscale[cb] * dmd
             # dedup on the exact (board, hash) pair, grouped by board then hash; stable sorts keep the
             # first-generated duplicate, and nothing depends on a board's position in the batch
             o = torch.argsort(hh, stable=True)
@@ -369,12 +433,18 @@ class Searcher:
             if self.keep_links:  # every generated child (duplicates included): its group and its parent
                 lk_grp = torch.cumsum(keep, 0) - 1
                 lk_par = idx[par[order]]
+            if by_parent:  # one proxy per state: the lowest among the duplicates
+                grp = torch.cumsum(keep, 0) - 1
+                pmin = torch.full((int(grp[-1]) + 1,), float("inf"), dtype=px.dtype, device=dev)
+                pmin.scatter_reduce_(0, grp, px[order], reduce="amin")
             order = order[keep]
             fresh = ~self._seen_before(cb[order], hh[order], recent, kmul)
             order = order[fresh]
             if len(order) == 0:
                 break
             ch, nz, z0, hh, par, mv, cb = ch[order], nz[order], z0[order], hh[order], par[order], mv[order], cb[order]
+            if by_parent:
+                px, dmd = pmin[fresh], dmd[order]
             dist = self.lookup(hh)
             hit = (dist >= 0).nonzero(as_tuple=True)[0]
             if len(hit):
@@ -385,7 +455,27 @@ class Searcher:
                         i = int(hit[j])
                         best_len[b] = t
                         best[b] = (g + 1, int(idx[par[i]]), int(mv[i]), ch[i].clone(), nz[i].clone(), hh[i].clone())
+            if sw is not None:
+                wb = torch.where(sw <= g, W2, W)
+            if use_px and not by_parent:
+                px = self.proxy_scores(ch)
+                self.n_proxy += len(ch)
+            if pre:  # only the best ceil(pre * W) children of each board by proxy go to the network
+                rk, _ = self._rank(px, hh, cb, B)
+                kp = (rk < torch.ceil(pre * wb.double()).long()[cb]).nonzero(as_tuple=True)[0]
+                ch, nz, z0, hh, par, mv, cb, px = (x[kp] for x in (ch, nz, z0, hh, par, mv, cb, px))
+                if by_parent:
+                    dmd = dmd[kp]
             s = self.score(ch, cb)
+            self.n_scored += len(ch)
+            if by_parent:
+                diff = (s - pv[idx[par]]).double()
+                for col, m in ((0, dmd > 0), (2, dmd < 0)):
+                    fit[:, col].index_add_(0, cb[m], torch.ones(int(m.sum()), dtype=torch.float64, device=dev))
+                    fit[:, col + 1].index_add_(0, cb[m], diff[m])
+                both = (fit[:, 0] > 0) & (fit[:, 2] > 0)
+                c = (fit[:, 1] / fit[:, 0].clamp(min=1) - fit[:, 3] / fit[:, 2].clamp(min=1)) / 2
+                cscale = torch.where(both, c.clamp(min=0), torch.ones_like(c)).float()
             # best W per board: order by (board, score, hash) -- ties broken by the state's own hash, so a
             # board gets the same beam whatever else is in the batch; rank within board < W
             o0 = torch.argsort(hh, stable=True)
@@ -399,6 +489,17 @@ class Searcher:
                 wb = torch.where(sw <= g, W2, W)
             keep = rank < wb[bs]
             sel = o[keep]
+            if self.prefilter_check:  # of the kept positions (boards that dropped something), how many pass at each a
+                rk, cnt = self._rank(px, hh, cb, B)
+                kept = torch.zeros(len(hh), dtype=torch.bool, device=dev)
+                kept[sel] = True
+                kept &= (cnt > wb)[cb]
+                for a in PF_ALPHAS:
+                    st = self.pf_stats.setdefault(a, [0, 0])
+                    st[0] += int((kept & (rk < torch.ceil(a * wb.double()).long()[cb])).sum())
+                    st[1] += int(kept.sum())
+            if by_parent:
+                pv = s[sel]
             if self.record_top:
                 if (g + 1) % self.record_every == 0:
                     tk = keep & (rank < self.record_top)
@@ -473,6 +574,15 @@ def main():
     ap.add_argument("--cap-add", type=int, default=50)
     ap.add_argument("--retry", type=int, default=4, help="re-solve unsolved boards at W*retry (0 = off)")
     ap.add_argument("--chunk", type=int, default=16384)
+    ap.add_argument("--prefilter", type=float, default=0.0,
+                    help="a >= 1: the network scores only each board's best ceil(a * W) children by a cheap proxy "
+                         "(see --proxy), instead of all ~2.7 * W; 0 = off")
+    ap.add_argument("--proxy-model", default=None,
+                    help="prefilter proxy: this (cheaper) network's score of every child. Without it the proxy is the "
+                         "parent's score + fitted c * the move's change in Manhattan distance (no network call)")
+    ap.add_argument("--prefilter-check", action="store_true",
+                    help="score every child as usual and report how many of each layer's kept positions the prefilter "
+                         "would have passed at a = 1, 1.25, 1.5, 2")
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--count", type=int, default=1 << 30)
     ap.add_argument("--device", default="auto")
@@ -504,7 +614,13 @@ def main():
     t0 = time.time()
     S = Searcher(n, dev, net, args.heuristic, args.K, amp=args.amp, blend=args.blend, chunk=args.chunk,
                  agg=args.agg, lam=args.lam)
+    S.prefilter, S.prefilter_check = args.prefilter, args.prefilter_check
+    if args.proxy_model:
+        S.proxy, S.proxy_net = "net", load_model(args.proxy_model, dev)
     sched = f", W2={args.W2} after {args.switch:g} of est. length" if args.W2 else ""
+    if args.prefilter or args.prefilter_check:
+        sched += (f", prefilter {args.prefilter:g} x W by proxy '{S.proxy}'" if args.prefilter
+                  else f", prefilter check (proxy '{S.proxy}')")
     ens = f", ensemble of {len(S.nets)} ({args.agg}{f' lam={args.lam:g}' if args.agg == 'ucb' else ''})" if len(S.nets) > 1 else ""
     print(f"{n}x{n} on {dev}{' (amp)' if S.amp else ''}{sched}{ens}: endings table {len(S.end_h):,} positions within {args.K} moves ({time.time() - t0:.1f}s)")
     ids = list(range(args.first, min(len(boards), args.first + args.count)))
@@ -548,6 +664,12 @@ def main():
         w.writerows(rows)
     good = [r for r in rows if r[5]]
     total = time.time() - t0
+    if S.n_scored:
+        print(f"network scored {S.n_scored / max(1, len(rows)):,.0f} positions per board"
+              + (f", proxy network {S.n_proxy / max(1, len(rows)):,.0f}" if S.n_proxy else ""))
+    if S.pf_stats:
+        print("prefilter check, share of each layer's kept positions that the proxy ranks within a x W: "
+              + ", ".join(f"a={a:g}: {100 * p / max(1, k):.2f}%" for a, (p, k) in sorted(S.pf_stats.items())))
     msg = f"solved {len(good)}/{len(rows)}"
     if good:
         msg += (f", mean moves {sum(r[1] for r in good) / len(good):.2f}, moves/MD "

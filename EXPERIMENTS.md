@@ -1870,3 +1870,38 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    vs 12.19 s/board; a = 1.25: 11.17 s, +0.24%): with v15a only ~2x v16s's cost per position (W=1000: 3.55 vs 1.68 s/board), this cascade does not pay. The pilot's
    parent-proxy shares (6x6, v12b, W=100: 70.7 / 80.2 / 87.1 / 95.7%) carry over to v15a at 8x8 W=1000 (67.9 / 77.8 / 85.4 / 94.8%).
    One seed each; v16s's equal-time widths were picked on these same dev boards' timings; nothing here was used for selection.
+18. Browser solver: v16s (Dec 12 2026; `web/` at e722a97 "web: fixes from the Codex review" with only `model.onnx` changed: v16s
+   (item 17) instead of v12b; no training or selection). Export: `python web/export_onnx.py train/models/v16s.pt web/model_v16s.onnx`
+   (onnx 1.23.2 and onnxruntime 1.32.0 added to `.venv` for this; a pip dry run showed only new packages, torch and numpy untouched).
+   Largest |ONNX - PyTorch| over 64 random boards: 7.6e-6 / 1.5e-5 / 3.1e-5 / 1.2e-4 / 1.2e-4 / 4.9e-4 at 3x3 / 4x4 / 5x5 / 8x8 / 10x10
+   / 13x13 (limit 0.01). File 614 KB (v12b 2.40 MB). Measured as in item 16: item 16's Playwright driver (scratchpad, not in the
+   repo), headed Chrome 159, `python -m http.server`, ONNX Runtime Web 1.31.1; dGPU = `--use-adapter-luid=0,90035` (still the
+   RX 9070 XT's LUID; the page showed "amd rdna-4"), iGPU = no switch ("amd rdna-2"). v12b first (current `model.onnx`), then
+   v16s copied over it. Boards `train/data/scramble_9x9.txt` (MD 366) and `scramble_6x6.txt` (MD 150). Estimate = what the page
+   showed before solving; calls = network calls x padded positions (mean ms per call).
+   | board | W | net | moves | moves/MD | time | estimate | net time | layers | calls |
+   |---|---|---|---|---|---|---|---|---|---|
+   | 9x9 | 100 | v12b | 510 | 1.393 | 11.2 s | 11.8 s | 10.8 s | 509 | 479 x 384 (21.2 ms) |
+   | 9x9 | 100 | v16s | 514 | 1.404 | 5.7 s | 4.9 s | 5.3 s | 513 | 494 x 384 (10.3 ms) |
+   | 9x9 | 1000 | v12b | 496 | 1.355 | 43.9 s | 38.9 s | 40.5 s | 495 | 910 x 1408 (40.6 ms), 60 x 1536 (43.9 ms) |
+   | 9x9 | 1000 | v16s | 498 | 1.361 | 30.4 s | 29.0 s | 26.9 s | 497 | 614 x 1408 (26.4 ms), 362 x 1536 (27.7 ms) |
+   | 9x9 | 4000 | v12b | 492 | 1.344 | 165.3 s | 155.4 s | 150.3 s | 491 | 3041 x 1408 (38.7 ms), 737 x 1536 (41.6 ms) |
+   | 9x9 | 4000 | v16s | 492 | 1.344 | 118.2 s | 106.9 s | 102.7 s | 491 | 1119 x 1408 (26.3 ms), 2583 x 1536 (27.6 ms) |
+   | 6x6 | 1000 | v12b | 204 | 1.360 | 10.2 s | 8.5 s | 9.3 s | 203 | 196 x 2432-2688 (44-48 ms) |
+   | 6x6 | 1000 | v16s | 204 | 1.360 | 6.5 s | 5.6 s | 5.6 s | 203 | 196 x 2432-2688 (27-29 ms) |
+   | 9x9, iGPU | 100 | v12b | 510 | 1.393 | 175.0 s | 170.8 s | 174.5 s | 509 | 479 x 384 (350 ms) |
+   | 9x9, iGPU | 100 | v16s | 514 | 1.404 | 48.2 s | 45.9 s | 47.8 s | 513 | 494 x 384 (94 ms) |
+   Every solution replayed: the page's own check, and again outside it by a separate Python replay (scratchpad `replay.py`; letters =
+   tile direction; it accepts item 16's 5 solutions and rejects truncated or mirrored strings): 10 solutions, 0 bad. The v12b
+   reruns repeat item 16 exactly in moves (510 / 496 / 492 / 204, iGPU 510) and within 1 s in time (iGPU 175 vs 181.5 s).
+   - v16s / v12b page time: 9x9 0.51 (W=100), 0.69 (W=1000), 0.72 (W=4000); 6x6 0.63; iGPU 0.28. 9x9 W=1000 now takes 30 s, item
+     16's goal. Per call v16s is 2.1x faster at 384 positions but only ~1.5x at 1408-1536 (27 vs 40 ms) and 1.6x at 6x6, against
+     ~4x fewer multiply-adds (32 vs 64 channels) and 3.7x on the compute-bound iGPU: on the dGPU the small net is not compute-bound at
+     these call sizes. The network is still 87-89% of the time at 9x9 W=1000/4000.
+   - Estimate before solving vs actual, v16s: -14% (9x9 W=100), -4% (W=1000), -10% (W=4000), -13% (6x6), -5% (iGPU); v12b: +5%, -11%,
+     -6%, -17%, -2%. In-solve calls slower than the bench's calls, as in item 16.
+   - Lengths are one board per size (v16s +4 / +2 / 0 / 0 moves); item 17 compares the nets on dev boards (v16s vs v15a at W=1000:
+     +0.42% at 9x9, -0.83% to +0.77% at 5x5-8x8; shorter at equal time).
+   - Not tried (next, if wanted): the per-call cap is still floor(2^17 / n^2 / 128) x 128 positions, set in item 16 from 64-channel
+     activations (32 MiB at 2^17 cells); with 32 channels the same tensor size is reached at 2^18 cells, so calls of up to 3072
+     positions at 9x9 may avoid the cliff and cut per-call overhead. Needs a `bench.html` cliff scan with v16s first.

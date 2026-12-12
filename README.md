@@ -14,30 +14,40 @@ Final, report-only evaluation (no tuning or model selection on these boards). Ev
 references', is replayed before it is counted. moves/MD = solution length divided by Manhattan distance
 (lower is better).
 
-| Size | Boards | DeepCubeA (published solutions) | Ours: one network, beam width 4000 | DeepCubeA's network in our beam | Classical beam baseline |
+| Method | 5x5 (250 boards) | 6x6 (262) | 7x7 (270) | 8x8 (232) | 10x10 (50) |
 |---|---|---|---|---|---|
-| 5x5 | 250 | 1.343 | 1.355 (+0.9%), 1.2 s/board | 1.343 (+0.03%) | |
-| 6x6 | 262 | 1.298 | 1.323 (+1.9%), 2.7 s/board | 1.303 (+0.4%) | |
-| 7x7 | 270 | 1.308 | 1.337 (+2.3%), 6.8 s/board | 1.322 (+1.1%) | |
-| 8x8 | 232 | 1.290 | 1.354 (+5.0%), 12 s/board | no 8x8 model | |
-| 10x10 | 50 | none available | 1.385, 39 s/board | no 10x10 model | 1.583 (49/50 solved) |
+| DeepCubeA (published solutions) | 1.343 | 1.298 | 1.308 | 1.290 | none available |
+| **Ours: one network (v15a), beam width 4000** | **1.351** (+0.6%), 1.2 s/board | **1.312** (+1.1%), 2.7 s/board | **1.313** (+0.4%), 6.8 s/board | **1.293** (+0.2%), 12 s/board | **1.309**, 39 s/board |
+| Ours: v15a, beam width 16000 | | | | 1.282 (-0.6%), 47 s/board | |
+| DeepCubeA's network in our beam, width 4000 | 1.343 (+0.03%), 1.8 s/board | 1.303 (+0.4%), 4.0 s/board | 1.322 (+1.1%), 8.3 s/board | | no 10x10 model |
+| Daanbe's 8x8 DeepCubeA network in our beam, width 1000 / 4000 | | | | 1.291 (+0.03%), 13 s/board / 1.278 (-0.9%), 49 s/board | no 10x10 model |
+| Classical beam baseline, width 10000 | | | | | 1.583 (49/50 solved) |
+| Ours: earlier network (v10), beam width 4000, for reference | 1.355 (+0.9%) | 1.323 (+1.9%) | 1.337 (+2.3%) | 1.354 (+5.0%) | 1.385 |
 
-* DeepCubeA rows: the held-out quarter of dph's public DeepCubeA solve sheet (see External reference data);
-  percentages are our total moves vs DeepCubeA's on the same boards. All boards solved by our solver.
-* 10x10: 50 fresh report-only boards. Ours is 12.5% shorter than the classical beam baseline (W=10000) on every
-  one of the 49 boards both solved, and solves the 50th.
-* DeepCubeA's own network inside our layered beam matches its published solutions at 5x5 and comes within
-  0.4% / 1.1% at 6x6 / 7x7, at 4-8 s per board; its own weighted A* took ~45-60 s per 6x6/7x7 board on the
-  same machine at batch size 4000 (dev-board timing).
-* Our network learned in part from DeepCubeA's network (distilling its ordering at 4x4-7x7, see How it works), and
+* 5x5-8x8: the held-out quarter of dph's public DeepCubeA solve sheet (see External reference data);
+  percentages are total moves vs DeepCubeA's published solutions on the same boards. Every run solved every board,
+  except the classical baseline on one 10x10 board.
+* v15a is shorter than v10 at every size: by 0.3% / 0.8% / 1.8% / 4.5% (5x5-8x8) and 5.5% at 10x10 (on all 50 boards),
+  at the same time per board.
+* 8x8: at about equal time, v15a is 0.16% longer than Daanbe's network in our beam (v15a width 4000 vs Daanbe's 1000)
+  and 0.29% longer at the next step up (16000 vs 4000). At width 16000 v15a is 0.6% shorter than DeepCubeA's published
+  solutions (shorter on 146 of 232 boards).
+* 7x7: v15a is 0.7% shorter than DeepCubeA's own 7x7 network in our beam; at 5x5 / 6x6 it is 0.5% / 0.7% longer.
+* 10x10: 50 fresh report-only boards. Ours is 17.4% shorter than the classical beam baseline on every one of the 49
+  boards both solved, and solves the 50th.
+* DeepCubeA networks inside our layered beam match the published solutions at 5x5 (DeepCubeA's 5x5 network) and 8x8
+  (Daanbe's, width 1000) and come within 0.4% / 1.1% at 6x6 / 7x7; DeepCubeA's own weighted A* took ~45-60 s per 6x6/7x7 board on the same machine at batch
+  size 4000 (dev-board timing).
+* Our network learned in part from DeepCubeA's networks (distilling their ordering at 4x4-8x8, see How it works), and
   its training positions include DeepCubeA's published solutions from the training split, never the test split.
 * Timings: one AMD Radeon RX 9070 XT, PyTorch (ROCm) on Windows, our beam batching several boards at once.
+  Full numbers: `EXPERIMENTS.md` items 7 (v10) and 15 (v15a).
 
 ## Current results (dev boards)
 
 These are the latest networks on the development boards used for all selection, so they are **not** the
-report-only numbers above; the report-only evaluation will be rerun once the method is final. Every solution
-replayed; moves/MD, single network, `--amp --blend 0`.
+report-only numbers above (those are for v15a, which was selected on these boards; v15a's dev results are in
+`EXPERIMENTS.md` item 14). Every solution replayed; moves/MD, single network, `--amp --blend 0`.
 
 | Network, beam width | 8x8 (60 boards) | 9x9 (30) | 10x10 (10) |
 |---|---|---|---|
@@ -53,7 +63,7 @@ replayed; moves/MD, single network, `--amp --blend 0`.
   board; at about equal time (v12b W=4000 vs Daanbe's net W=1000) it is 0.85% longer.
 * Daanbe's network inside our beam, on 40 boards from the *training* split of the DeepCubeA sheet (chosen because they
   have published solutions): 0.04% longer than the published solutions at W=1000 (equal on 28 of 40), 1.03% shorter
-  at W=4000 (32 of 40), 1.70% shorter at W=16000 (shorter on 37 of 40, 3.2 min/board). Not yet a test-split result.
+  at W=4000 (32 of 40), 1.70% shorter at W=16000 (shorter on 37 of 40, 3.2 min/board). On the test split: see Results.
 
 ## How it works
 
@@ -80,7 +90,7 @@ replayed; moves/MD, single network, `--amp --blend 0`.
      few moves apart, but a beam ranks a whole layer of positions from different parts of the search. Samples of
      real beam layers (our beam's and the teacher's, side by side), ranked by the teacher, add another 0.6-0.9% at
      8x8 and about 2% at 10x10, a size they do not contain.
-4. Full experiment log, including every negative result, with numbers: `EXPERIMENTS.md` (plan items 3-13).
+4. Full experiment log, including every negative result, with numbers: `EXPERIMENTS.md` (plan items 3-15).
 
 What did not help, or helped little (all measured on dev boards, details in `EXPERIMENTS.md`): 4x network capacity
 (1-3% shorter than single seeds, within the seed spread; a 3-net ensemble at equal time did better); a Bellman
@@ -179,13 +189,13 @@ python train/train.py --exact train/data/exact4.bin --upper train/data/path_6x6.
     --steps 60000 --out train/models/v0.pt
 ```
 
-The current network (v12b) is an ordering-only student: DeepCubeA's networks teach 4x4-7x7, Daanbe's 8x8
-DeepCubeA network teaches 8x8 (plus whole-layer comparisons), and an ensemble of earlier nets teaches 10x10. The
-exact commands for every version are in `EXPERIMENTS.md`; training needs the earlier nets, a local checkout of dph's
+The current network (v15a) is an ordering-only student: DeepCubeA's networks teach 4x4-7x7, Daanbe's 8x8
+DeepCubeA network teaches 8x8 (plus whole-layer comparisons and beam-lifetime sets), and an ensemble of earlier nets
+teaches 10x10. The exact commands for every version are in `EXPERIMENTS.md`; training needs the earlier nets, a local checkout of dph's
 DeepCubeA fork and Daanbe's released 8x8 weights. Solving with it, at any size:
 
 ```bash
-python train/beam_gpu.py boards.txt out.csv --model train/models/v12b.pt --amp --blend 0 --W 4000
+python train/beam_gpu.py boards.txt out.csv --model train/models/v15a.pt --amp --blend 0 --W 4000
 ```
 
 Training data and models are not committed (`train/data/`, `train/models/` are gitignored).
@@ -224,8 +234,8 @@ head-to-head test set and never used for training. The data is not redistributed
 * Beam baseline: scoring and search structure adapted from daanbe's sliding-puzzle solver (JS port: https://github.com/dphdmn/daanbotjs).
 * DeepCubeA solve data: shared by dph (YouTube playlist "Sliding puzzle AI solves"); solver by
   Agostinelli et al. (github.com/forestagostinelli/DeepCubeA), 8x8 model trained by Daanbe.
-* Daanbe's 8x8 DeepCubeA network (released weights, linked from dph's openslidy README) is used as the 8x8 teacher
-  and as a reference inside our beam. Its weights are loaded from a local copy; they are not redistributed here.
+* Daanbe's 8x8 DeepCubeA network (released weights, linked from dph's openslidy README; used with his permission) serves as the
+  8x8 teacher and as a reference inside our beam. Its weights are loaded from a local copy; they are not redistributed here.
 * DeepCubeA fork used as an external labeler: dph's sliding-puzzle fork (https://github.com/dphdmn/DeepCubeA, MIT);
   models by Agostinelli et al. Run outside this repo; its code and model weights are not redistributed here.
 * Korf/Felner 50 instances: R. E. Korf and A. Felner, "Disjoint pattern database heuristics",

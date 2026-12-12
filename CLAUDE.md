@@ -45,12 +45,13 @@ each), following `AGENTS.md`.
   the v9/v3 6-net ensemble teaches 10x10; plus same-layer sets (`train/layers.py`, `--layers`): `lay_8x8` (two beams,
   Daanbe-labelled) and lifetime sets (labels from how long a position's line survives in our own beam).
   Exact commands: `train/data/v12_train.sh`, `v14_train.sh`, `v15_train.sh` (local).
-- Report-only numbers (v10, item 7) are in README.md; the report-only evaluation has not been rerun for v12b/v14b/v15a.
+- Report-only numbers are in README.md: v15a (item 15, Dec 11-12 2026; at 8x8 W=4000 +0.20% vs DeepCubeA's published
+  solutions, +0.16% vs Daanbe's net at about equal time), v10 (item 7). Those boards are used up: never tune or select on them.
 - Lessons: width beats lookahead, symmetry views and ensembles at equal cost; the net, not the search, is the
   bottleneck; fine-grained ranking data gets memorised (v11, v13 lay2), coarse pairs with random subsets do not (v14b, v15a);
   held-out layer agreement alone does not predict search quality; select only on dev-board search.
 
 ## Experiment log
-Everything else (status history, plan items 1-14 with every result table) is in **`EXPERIMENTS.md`**. Read the relevant
+Everything else (status history, plan items 1-15 with every result table) is in **`EXPERIMENTS.md`**. Read the relevant
 item there before designing or interpreting an experiment. Record each new experiment as the next numbered item at the
 end of `EXPERIMENTS.md` (not here), and keep this file short (Claude Code loads it into every session).

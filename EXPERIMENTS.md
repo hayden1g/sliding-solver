@@ -1620,3 +1620,48 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    nothing measurable: at W=1000 -0.04% (9x9) and -0.26% (10x10) vs v14b, at W=4000 -0.55% (9x9, 19 / 3 / 8) and -0.08% (10x10), all about the size
    of the noise; whether more boards or labels from a stronger beam make no difference is not separated. As in item 13, not separated: the
    lifetime labels vs the extra positions they bring. One seed each; v15a was picked on these same dev boards.
+15. Report-only evaluation of v15a (Dec 11-12 2026; no training, selection or code changes; code at 510892d; files
+   `train/data/final15_*`; runner `train/data/final15_run.sh`, report `final15_report.py` (item 7's `final_report.py` with the new
+   comparisons), local). Same held-out sets as item 7: ALL boards of the DeepCubeA test splits (5x5-8x8) and
+   `report_10x10.txt`. These boards are used once; nothing is tuned or selected on them afterwards. Runs, one at a time, all
+   `--blend 0`, default retry: v15a.pt `--amp --W 4000` on the 5x5-8x8 test splits and report_10x10; v15a `--amp --W 16000`
+   on the 8x8 test split; Daanbe's 8x8 net in our beam (`--model dca:DAANBE`, fp32 as in item 11) `--W 1000` and `--W 4000` on
+   the 8x8 test split (about equal time to v15a W=4000 / W=16000). Rule set before the runs: if the first batch of each run
+   projected the whole job past 10 h, drop Daanbe W=4000; the projection before that run was 9.1 h, so nothing was dropped (total
+   wall 32,692 s). Every board solved and 0 retried in every run. Every solution, ours, Daanbe's net's, item 7's and DeepCubeA's
+   published ones, replayed (`final15_report.py`, via `compare.py`'s replay; checked against `compare.py` on v15a W=16000 vs
+   DeepCubeA at 8x8). Item 7's v10 / DCA-net / baseline runs are reused, not rerun (code at fbc4f0a). Means and moves/MD are over
+   boards both sides solved; s/board = beam_gpu wall per board (batched).
+   | Size | boards | DeepCubeA published: mean, moves/MD | v15a W=4000: solved, mean, moves/MD, s/board | v10 W=4000 (item 7) | DeepCubeA's net in our beam W=4000 (item 7; 8x8: Daanbe's net, W=1000 / W=4000) | baseline W=10000 (item 7) |
+   |---|---|---|---|---|---|---|
+   | 5x5 | 250 | 101.83, 1.3430 | 250/250, 102.40, 1.3506, 1.16 | 102.72, 1.3548, 1.15 | 101.86, 1.3434, 1.80 | |
+   | 6x6 | 262 | 176.60, 1.2982 | 262/262, 178.53, 1.3124, 2.71 | 180.02, 1.3233, 2.72 | 177.26, 1.3030, 4.02 | |
+   | 7x7 | 270 | 283.56, 1.3076 | 270/270, 284.66, 1.3127, 6.78 | 290.00, 1.3373, 6.79 | 286.60, 1.3216, 8.26 | |
+   | 8x8 | 232 | 425.74, 1.2904 | 232/232, 426.57, 1.2929, 11.91 | 446.81, 1.3542, 12.07 | 232/232, 425.88, 1.2908, 12.60 / 232/232, 421.79, 1.2784, 48.97 | |
+   | 10x10 report | 50 | (none) | 50/50, 848.58, 1.3091, 38.59 | 897.94, 1.3852, 39.12 | (no model) | 49/50, 1025.35, 1.5834, 2.58 |
+   v15a W=16000, 8x8: 232/232, 423.03, 1.2822, 46.93 s/board. (10x10: v15a on the baseline's 49 solved boards 847.35, 1.3085.)
+   Shorter / equal / longer (change in summed moves):
+   | Comparison | 5x5 | 6x6 | 7x7 | 8x8 | 10x10 |
+   |---|---|---|---|---|---|
+   | v15a W=4000 vs DeepCubeA | 0 / 182 / 68 (+0.57%) | 11 / 71 / 180 (+1.09%) | 75 / 45 / 150 (+0.39%) | 77 / 39 / 116 (+0.20%) | |
+   | v15a W=4000 vs v10 W=4000 | 41 / 205 / 4 (-0.31%) | 152 / 96 / 14 (-0.83%) | 217 / 35 / 18 (-1.84%) | 229 / 1 / 2 (-4.53%) | 50 / 0 / 0 (-5.50%) |
+   | v15a W=4000 vs DeepCubeA's net in our beam W=4000 | 0 / 186 / 64 (+0.53%) | 19 / 109 / 134 (+0.72%) | 154 / 46 / 70 (-0.68%) | | |
+   | v15a W=4000 vs baseline W=10000 | | | | | 49 / 0 / 0 (-17.36%, 49 boards) |
+   | v15a W=16000 vs DeepCubeA | | | | 146 / 34 / 52 (-0.64%) | |
+   | v15a W=16000 vs v15a W=4000 | | | | 164 / 49 / 19 (-0.83%) | |
+   | Daanbe's net in our beam W=1000 vs DeepCubeA | | | | 16 / 191 / 25 (+0.03%) | |
+   | Daanbe's net in our beam W=4000 vs DeepCubeA | | | | 170 / 42 / 20 (-0.93%) | |
+   | v15a W=4000 vs Daanbe W=1000 (about equal time, 11.9 / 12.6 s) | | | | 81 / 34 / 117 (+0.16%) | |
+   | v15a W=16000 vs Daanbe W=4000 (about equal time, 46.9 / 49.0 s) | | | | 65 / 46 / 121 (+0.29%) | |
+   | v15a W=4000 vs Daanbe W=4000 (equal width) | | | | 22 / 26 / 184 (+1.13%) | |
+   | v15a W=16000 vs Daanbe W=1000 | | | | 149 / 34 / 49 (-0.67%) | |
+   Summary: on the full DeepCubeA test splits, v15a at W=4000 solves every board and is +0.57% / +1.09% / +0.39% / +0.20% longer
+   than DeepCubeA's published solutions (5x5-8x8; v10: +0.88% / +1.94% / +2.27% / +4.95%), at the same time per board as v10
+   (1.2-12 s). It is shorter than v10 at every size, most at 8x8 (-4.53%, shorter on 229 of 232) and 10x10 (-5.50%, all 50), and
+   at 7x7 shorter than DeepCubeA's own net in our beam (-0.68%; still behind it at 5x5 / 6x6, +0.53% / +0.72%). At 8x8, W=16000
+   (47 s/board) is 0.64% shorter than the published solutions (shorter on 146 of 232). Daanbe's net in our beam matches the
+   published solutions at W=1000 (+0.03%, equal on 191) and is 0.93% shorter at W=4000, as on the 40 train-split boards of items
+   9-10 (+0.04% / -1.03%). At about equal time v15a is slightly behind it: +0.16% (W=4000 vs W=1000; dev boards, item 14: +0.08%)
+   and +0.29% (W=16000 vs W=4000), longer on 117 / 121 of 232 boards and shorter on 81 / 65; at equal width +1.13%. On the
+   10x10 report set v15a is 17.4% shorter than the classical baseline on every board both solved (moves/MD 1.309 vs 1.583) and
+   solves the one board the baseline does not. One seed; v15a was selected on dev boards only (item 14).

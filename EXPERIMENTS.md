@@ -1665,3 +1665,65 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    and +0.29% (W=16000 vs W=4000), longer on 117 / 121 of 232 boards and shorter on 81 / 65; at equal width +1.13%. On the
    10x10 report set v15a is 17.4% shorter than the classical baseline on every board both solved (moves/MD 1.309 vs 1.583) and
    solves the one board the baseline does not. One seed; v15a was selected on dev boards only (item 14).
+
+16. Browser solver speed (Dec 12 2026; `web/` (5d81672 "web: browser solver (beta)" plus this item's changes); net v12b
+   exported by `web/export_onnx.py`; no training or selection). Problem: on this PC the page (WebGPU) took 352 s for
+   `train/data/scramble_9x9.txt` at W=100 (510 moves, ~0.7 s per `session.run` of 300-512 positions); Node +
+   onnxruntime-node on a 2-core CPU took 43 s. Goal: W=1000 on that board in about 30 s. Tools: headed Chrome 159 (and Edge
+   159) driven by Playwright (scratchpad script, not in the repo), page served by `python -m http.server`; new
+   `web/bench.html` times `session.run` per option set and batch on random positions (features as in the solver;
+   2 warm-up calls per shape, then 10 timed calls or 30 s budget, median). onnxruntime-web 1.31.1 from jsDelivr; that is the
+   newest release (npm `latest`); also tried 1.33.0-dev.20261112-74f861c52.
+   - Cause: the browser's WebGPU runs on the integrated GPU. The monitor is connected to the motherboard (iGPU of the Ryzen 7
+     7800X3D, "AMD Radeon(TM) Graphics", rdna-2); chrome://gpu shows it as GPU0 *ACTIVE* and Dawn's first adapter. Every
+     `requestAdapter()` power preference returns rdna-2 (Chrome: "powerPreference option is currently ignored ... on
+     Windows", crbug.com/369219127); Edge the same; `--force_high_performance_gpu` changed nothing;
+     `--use-webgpu-power-preference=force-high-performance` left no adapter at all; a Windows per-app "High performance"
+     preference (HKCU UserGpuPreferences, set for a separate Playwright Chromium build only, then removed) still gave rdna-2.
+     `--use-adapter-luid=0,90035` (the RX 9070 XT's LUID from chrome://gpu, decimal) gives rdna-4. All numbers below with
+     "dGPU" use that switch; for normal visitors the fix is the monitor cable (or the switch).
+   - 9x9, ms per call (median) / positions per second. iGPU, ORT 1.31.1, variant a: 256 277 / 925; 512 521 / 983; 1024 1167
+     / 878; 4096 5086 / 805; variants b-d within 10% of a (about 1,000 positions/s, compute-bound). dGPU, ORT 1.31.1:
+     | variant | 256 | 512 | 1024 | 4096 | 16384 |
+     |---|---|---|---|---|---|
+     | a webgpu default | 19.6 / 13k | 24.8 / 21k | 30.2 / 34k | 153 / 27k | 589 / 28k |
+     | b webgpu `preferredLayout: "NHWC"` | 16.8 / 15k | 22.9 / 22k | 27.7 / 37k | 154 / 27k | 586 / 28k |
+     | c b + `graphOptimizationLevel: "all"` | 18.9 / 14k | 21.0 / 24k | 28.4 / 36k | 154 / 27k | 589 / 28k |
+     | d webgpu, GPU input buffer + `preferredOutputLocation: "gpu-buffer"` + `getData()` | 19.5 / 13k | 28.0 / 18k | 27.3 / 38k | 156 / 26k | 587 / 28k |
+     | e wasm, 1 thread (fewer runs at 1024+) | 866 / 296 | 1751 / 292 | 3500 / 293 | 13951 / 294 | 59017 / 278 |
+     Also: NHWC + all + IO binding, and default layout + all + IO binding: same as d; explicit `preferredLayout: "NCHW"` + all:
+     30% slower (512: 30.6 ms; 16384: 807 ms), so the default already runs NHWC. ORT 1.33.0-dev: a / c / d within 2 ms of
+     1.31.1 at every batch. Two sessions run concurrently (`Promise.all`): rejected, "Session already started" (ORT Web runs one
+     call at a time across sessions). Run-to-run noise at 512 is a few ms (min 18-20 ms, medians 21-28 ms).
+   - The step that matters is the batch size, not the options: per-call time jumps ~2.5x once a call holds more than 2^17
+     cells (one 64-channel fp32 activation tensor over 32 MiB). 9x9: 1536 positions 33-34 ms (45k/s), 1664 84 ms (20k/s),
+     2048 87 ms; 6x6: 3584 47.5 ms (75k/s), 3840 91.7 ms; 10x10: 1280 38.4 ms, 1408 85.4 ms. The old worker padded every call to a
+     power of two (a 3000-position layer -> one call of 4096, 153 ms).
+   - Stop rule check (step 3): at 512 positions the best median is 21.0 ms (c; b 22.9, a 24.8), on the ~20 ms line, not
+     clearly above it, and calls of up to 1536 cost only 34 ms, so ONNX Runtime was kept.
+   - Applied to `worker.js`: option set c (b and c tie with a within noise; NHWC + "all" is never slower); calls of at most
+     floor(2^17 / n^2 / 128) * 128 positions (1536 at 9x9, 3584 at 6x6), each layer split evenly between calls (`solver.mjs`),
+     GPU calls padded to a multiple of 128 instead of a power of two; worker messages handled one at a time (a bench must not
+     call the net during a solve). IO binding not used (no gain).
+   - Time estimate (step 4): per board size, the worker times network calls at the padded size a layer of each preset width
+     actually uses (call time is far from linear in the batch: 9x9 dGPU 384 -> 21 ms, 896 -> 27 ms, 1408 -> 37 ms), takes
+     positions per layer (2.70 x W at 9x9, 2.49 x W at 6x6) and the JavaScript cost per position (~3-4 us) from 40 layers of a
+     width-1000 search with random network outputs, and multiplies by 1.35 x MD layers. The old estimate (bench at 2048
+     positions, 3 positions x W) gave 5.8 s / 33.5 s for the runs that took 11 s / 44 s.
+   - Page runs (step 5), dGPU unless noted; estimate = what the page showed before solving; every solution replayed in the
+     page and again outside it. MD 366 (9x9), 150 (6x6).
+     | board | W | moves | moves/MD | time | estimate | net time | layers | calls |
+     |---|---|---|---|---|---|---|---|---|
+     | 9x9 | 100 | 510 | 1.393 | 11.2 s | 11.0 s | 10.8 s | 509 | 479 x 384 (21.2 ms) |
+     | 9x9 | 1000 | 496 | 1.355 | 43.7 s | 41.8 s | 40.2 s | 495 | 910 x 1408 (40.4 ms), 60 x 1536 |
+     | 9x9 | 4000 | 492 | 1.344 | 165.9 s | 167.3 s | 150.6 s | 491 | |
+     | 6x6 | 1000 | 204 | 1.360 | 10.1 s | 8.6 s | 9.1 s | 203 | 196 x 2432-2688 (43-47 ms) |
+     | 9x9, iGPU (no switch) | 100 | 510 | 1.393 | 181.5 s | 180.9 s | 181.0 s | 509 | 479 x 384 (363 ms) |
+     The same 9x9 board: 352 s -> 11 s at W=100 (dGPU), 181 s on the iGPU (padding 384 instead of 512). W=1000: 44 s, not the
+     30 s goal; the network is 92% of it (983 calls, 970 of them 1408-1536 positions at ~40 ms: about 3.4 TFLOP/s at ~97 MFLOP per 9x9 position). In-solve
+     calls run ~10-25% slower than the same shapes in the bench (9x9 1408: 40.4 vs 37 ms; 6x6 2560: 45 vs 36 ms), hence the
+     6x6 estimate 15% low.
+   - Next, if 30 s at W=1000 is still wanted: an fp16 export (shader-f16 halves activation memory, so the 32 MiB cliff moves
+     to 2^18 cells, and halves bandwidth), or a hand-written WGSL conv net for this one architecture (TF.js WebGPU as the
+     cheaper try). Lengths are not comparable to `beam_gpu.py` runs: the browser beam has no symmetry views/ensembles and
+     its batch shapes differ, so ties can break differently.

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Network speed bench</title>
+<style>
+  body { font: 14px/1.45 system-ui, "Segoe UI", sans-serif; margin: 24px; }
+  table { border-collapse: collapse; margin-top: 12px; }
+  td, th { border: 1px solid #ccc; padding: 3px 8px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  pre { background: #f3f3f3; padding: 8px; }
+</style>
+</head>
+<body>
+<h1>Network speed bench</h1>
+<p>Times <code>session.run</code> of <code>model.onnx</code> on random positions (features as in the solver), per variant and
+batch size, after warm-up. URL parameters: <code>ort</code> (onnxruntime-web version, default 1.31.1),
+<code>variants</code> (comma list of a-h, default a,b,c,d,e), <code>batches</code> (default 256,512,1024,4096,16384),
+<code>n</code> (board size, default 9), <code>runs</code> (default 10), <code>budget</code> (seconds per variant and batch; fewer runs
+when exceeded, default 30), <code>adapter</code> (<code>high</code> or <code>low</code>: pass a GPUAdapter with that power preference
+to ONNX Runtime; default: let it choose).</p>
+<pre id="info">starting…</pre>
+<table id="tab"><thead><tr><th>variant</th><th>batch</th><th>runs</th><th>ms / call (median)</th><th>ms / call (min)</th>
+  <th>positions / s</th><th>note</th></tr></thead><tbody></tbody></table>
+<script type="module">
+import { features, N_FEATURES } from "./solver.mjs";
+
+const q = new URLSearchParams(location.search);
+const VER = q.get("ort") || "1.31.1";
+const VARIANTS = (q.get("variants") || "a,b,c,d,e").split(",");
+const BATCHES = (q.get("batches") || "256,512,1024,4096,16384").split(",").map(Number);
+const n = +(q.get("n") || 9), RUNS = +(q.get("runs") || 10), BUDGET = +(q.get("budget") || 30) * 1000;
+const ADAPTER = q.get("adapter");
+const results = [];
+window.benchResults = results;
+const info = [];
+const say = s => { info.push(s); document.getElementById("info").textContent = info.join("\n"); };
+
+const ort = await import(`https://cdn.jsdelivr.net/npm/onnxruntime-web@${VER}/dist/ort.all.min.mjs`);
+ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${VER}/dist/`;
+ort.env.wasm.numThreads = 1;
+say(`onnxruntime-web ${VER} (ort.env.versions: ${JSON.stringify(ort.env.versions || {})}), board ${n}x${n}`);
+say(`userAgent: ${navigator.userAgent}; crossOriginIsolated: ${self.crossOriginIsolated}`);
+
+async function adapterInfo(pref) {
+  const a = await navigator.gpu?.requestAdapter(pref ? { powerPreference: pref } : undefined);
+  if (!a) return "none";
+  const i = a.info || {};
+  return `${i.vendor} / ${i.architecture} / ${i.device} / ${i.description}`;
+}
+if ("gpu" in navigator) {
+  for (const p of [undefined, "high-performance", "low-power"]) say(`requestAdapter(${p ?? "default"}): ${await adapterInfo(p)}`);
+  if (ADAPTER) {
+    ort.env.webgpu.adapter = await navigator.gpu.requestAdapter({ powerPreference: ADAPTER === "high" ? "high-performance" : "low-power" });
+    say(`passing adapter (${ADAPTER}) to ONNX Runtime: ${await adapterInfo(ADAPTER === "high" ? "high-performance" : "low-power")}`);
+  }
+} else say("navigator.gpu: not available");
+
+// variant -> session options and IO mode
+const VAR = {
+  a: { label: "webgpu default", opts: { executionProviders: ["webgpu"] } },
+  b: { label: "webgpu NHWC", opts: { executionProviders: [{ name: "webgpu", preferredLayout: "NHWC" }] } },
+  c: { label: "webgpu NHWC + opt all", opts: { executionProviders: [{ name: "webgpu", preferredLayout: "NHWC" }], graphOptimizationLevel: "all" } },
+  d: { label: "webgpu IO binding (gpu in/out)", opts: { executionProviders: ["webgpu"], preferredOutputLocation: "gpu-buffer" }, io: true },
+  e: { label: "wasm 1 thread", opts: { executionProviders: ["wasm"] } },
+  f: { label: "webgpu NHWC + opt all + IO binding", opts: { executionProviders: [{ name: "webgpu", preferredLayout: "NHWC" }], graphOptimizationLevel: "all", preferredOutputLocation: "gpu-buffer" }, io: true },
+  g: { label: "webgpu NCHW + opt all", opts: { executionProviders: [{ name: "webgpu", preferredLayout: "NCHW" }], graphOptimizationLevel: "all" } },
+  h: { label: "webgpu opt all + IO binding", opts: { executionProviders: ["webgpu"], graphOptimizationLevel: "all", preferredOutputLocation: "gpu-buffer" }, io: true },
+};
+
+function randomFeatures(cnt) {
+  const N = n * n, cells = new Uint8Array(cnt * N);
+  for (let p = 0; p < cnt; p++) {
+    const perm = [...Array(N).keys()];
+    for (let i = N - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]]; }
+    cells.set(perm, p * N);
+  }
+  return features(cells, cnt, n).x;
+}
+
+function addRow(r) {
+  results.push(r);
+  const tr = document.createElement("tr");
+  tr.innerHTML = [r.variant + " " + VAR[r.variant].label, r.batch, r.runs, r.median?.toFixed(1) ?? "", r.min?.toFixed(1) ?? "",
+    r.posPerSec ? Math.round(r.posPerSec).toLocaleString("en") : "", r.note || ""].map(x => `<td>${x}</td>`).join("");
+  document.querySelector("#tab tbody").appendChild(tr);
+}
+
+for (const v of VARIANTS) {
+  const V = VAR[v];
+  let session;
+  try { session = await ort.InferenceSession.create("model.onnx", V.opts); }
+  catch (e) { addRow({ variant: v, batch: "-", runs: 0, note: "session failed: " + (e.message || e) }); continue; }
+  const device = V.io ? ort.env.webgpu.device : null;
+  for (const B of BATCHES) {
+    const x = randomFeatures(B), dims = [B, N_FEATURES, n, n];
+    let gpuIn = null;
+    try {
+      // one call = upload input, run, download the B outputs to the CPU
+      let feed;
+      if (V.io) {
+        gpuIn = device.createBuffer({ size: x.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+      }
+      const call = async () => {
+        if (V.io) {
+          device.queue.writeBuffer(gpuIn, 0, x);
+          feed = { x: ort.Tensor.fromGpuBuffer(gpuIn, { dataType: "float32", dims }) };
+          const out = await session.run(feed);
+          const d = await out.excess.getData(true);   // explicit download (releases the GPU tensor)
+          return d;
+        }
+        const out = await session.run({ x: new ort.Tensor("float32", x, dims) });
+        return out.excess.data;
+      };
+      const tw = performance.now();
+      const first = await call();
+      const firstMs = performance.now() - tw;
+      if (first.length !== B || !Number.isFinite(first[0])) throw new Error("bad output");
+      await call();   // second warm-up
+      const ts = [];
+      const t0 = performance.now();
+      while (ts.length < RUNS && (ts.length === 0 || performance.now() - t0 < BUDGET)) {
+        const t = performance.now();
+        await call();
+        ts.push(performance.now() - t);
+      }
+      ts.sort((p, r) => p - r);
+      const med = ts[Math.floor(ts.length / 2)];
+      addRow({ variant: v, label: V.label, batch: B, runs: ts.length, median: med, min: ts[0], posPerSec: B / (med / 1000),
+        note: `first call ${firstMs.toFixed(0)} ms; mean ${(ts.reduce((p, r) => p + r, 0) / ts.length).toFixed(1)} ms; out[0]=${first[0].toFixed(3)}` });
+    } catch (e) {
+      addRow({ variant: v, batch: B, runs: 0, note: "failed: " + (e.message || e) });
+    } finally { gpuIn?.destroy(); }
+  }
+  await session.release();
+}
+say("done");
+window.benchDone = true;
+</script>
+</body>
+</html>

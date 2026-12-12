@@ -220,6 +220,8 @@ export class Solver {
       k1 = new Uint32Array(maxKids), k2 = new Uint32Array(maxKids), kpar = new Int32Array(maxKids),
       kmv = new Uint8Array(maxKids), kkey = new Float64Array(maxKids);
     const fbuf = new Float32Array(this.chunk * N_FEATURES * N);
+    let netMs = 0, scored = 0, fullLayers = 0, fullScored = 0;   // for the page's time estimate: time waiting for the
+    // network, positions scored, and layers expanded from a full beam (W positions) with their positions scored
     for (let g = 0; ; g++) {
       if (g >= Math.min(bestLen - 1, cap)) break;
       if (signal?.aborted) throw new DOMException("aborted", "AbortError");
@@ -261,14 +263,21 @@ export class Solver {
         }
       }
       // score (network excess + Manhattan) and keep the best W, ties by key
+      // network calls of at most `chunk` positions, the layer split evenly between them (3000 positions with
+      // chunk 1536 -> 2 calls of 1500, not 1536 + 1464)
       const s = new Float32Array(m);
-      for (let i = 0; i < m; i += this.chunk) {
-        const cnt = Math.min(this.chunk, m - i);
+      const calls = Math.ceil(m / this.chunk), per = Math.ceil(m / calls);
+      for (let i = 0; i < m; i += per) {
+        const cnt = Math.min(per, m - i);
         const view = kc.subarray(i * N, (i + cnt) * N);
         const { x, md } = features(view, cnt, n, fbuf);
+        const tn = performance.now();
         const ex = await this.score(x.subarray(0, cnt * N_FEATURES * N), cnt, n);
+        netMs += performance.now() - tn;
         for (let j = 0; j < cnt; j++) s[i + j] = md[j] + ex[j];
       }
+      scored += m;
+      if (P === W) { fullLayers++; fullScored += m; }
       const ord = new Int32Array(m);
       for (let i = 0; i < m; i++) ord[i] = i;
       ord.sort((u, v) => (s[u] - s[v]) || (kkey[u] - kkey[v]));
@@ -288,6 +297,7 @@ export class Solver {
       if (recent.length > this.seenLayers) recent.shift();
       if (onProgress) onProgress({ depth: g + 1, best: bestLen, elapsed: (Date.now() - t0) / 1000, md: md0 });
     }
+    this.lastStats = { layers: layers.length, scored, fullLayers, fullScored, netSeconds: netMs / 1000, seconds: (Date.now() - t0) / 1000 };
     if (!best) return null;
     const tail = this.finish(best.c, best.z, best.h1, best.h2);
     if (tail === null) return null;
@@ -301,6 +311,7 @@ export class Solver {
     const moves = prefix + tail;
     const end = replay(board, n, moves);
     if (!end || !isGoal(end)) throw new Error("internal error: solution does not replay");
-    return { moves, length: moves.length, md: md0, seconds: (Date.now() - t0) / 1000 };
+    return { moves, length: moves.length, md: md0, seconds: (Date.now() - t0) / 1000,
+      layers: layers.length, scored, fullLayers, fullScored, netSeconds: netMs / 1000 };
   }
 }

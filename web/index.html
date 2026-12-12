@@ -77,7 +77,7 @@
       </div>
       <div>
         <label for="customW">Custom</label>
-        <input id="customW" type="number" min="10" max="64000" step="10" placeholder="width">
+        <input id="customW" type="number" min="10" max="64000" step="10" placeholder="width"> <span class="device" id="customEst"></span>
       </div>
     </div>
     <div class="row">
@@ -132,14 +132,25 @@ import { parseBoard, isSolvable, manhattan, replay, isGoal, LET } from "./solver
 
 const $ = id => document.getElementById(id);
 const PRESETS = [100, 300, 1000, 4000];
-let W = 300, posPerSec = 0, parsed = null, running = false;
+let W = 300, ready = false, parsed = null, running = false;
+const costs = {}, benching = new Set();   // per board size: the worker's cost model (see bench() in worker.js)
+window.__costs = costs;
 const worker = new Worker("worker.js", { type: "module" });
 
-function estSeconds(w, md) {
-  // positions scored ~ 3 children x width x solution length (~1.35 x MD); plus a fixed per-layer overhead
-  if (!posPerSec || !md) return null;
-  const len = 1.35 * md;
-  return (3 * w * len) / posPerSec + 0.004 * len;
+function estSeconds(w, md, n) {
+  // measured time per beam layer at this width (see bench() in worker.js) x about 1.35 x MD layers
+  const ms = costs[n]?.[w];
+  if (ms === undefined || !md) return null;
+  return 1.35 * md * ms / 1000;
+}
+window.__estimate = () => parsed ? estSeconds(W, manhattan(parsed.board, parsed.n), parsed.n) : null;
+function requestBench() {
+  if (!ready || !parsed) return;
+  const n = parsed.n, have = costs[n] ??= {};
+  const Ws = [...new Set([...PRESETS, W])].filter(w => have[w] === undefined && !benching.has(`${n}:${w}`));
+  if (!Ws.length) return;
+  for (const w of Ws) benching.add(`${n}:${w}`);
+  worker.postMessage({ type: "bench", n, Ws });
 }
 const fmt = s => s == null ? "" : s < 1 ? "<1 s" : s < 90 ? `~${Math.round(s)} s` : `~${Math.round(s / 60)} min`;
 
@@ -149,13 +160,21 @@ function renderWidths() {
   for (const w of PRESETS) {
     const b = document.createElement("button");
     b.setAttribute("aria-pressed", String(w === W && !$("customW").value));
-    const e = estSeconds(w, md);
+    const e = parsed ? estSeconds(w, md, parsed.n) : null;
     b.innerHTML = `${w}<small>${e != null ? fmt(e) : ["fastest", "fast", "good", "best"][PRESETS.indexOf(w)]}</small>`;
     b.onclick = () => { W = w; $("customW").value = ""; renderWidths(); };
     $("widths").appendChild(b);
   }
+  const cw = $("customW").value ? W : null, ce = cw && parsed ? estSeconds(cw, md, parsed.n) : null;
+  $("customEst").textContent = ce != null ? fmt(ce) : "";
 }
-$("customW").oninput = () => { const v = +$("customW").value; if (v >= 10) W = Math.min(64000, Math.round(v)); renderWidths(); };
+let benchTimer = null;
+$("customW").oninput = () => {
+  const v = +$("customW").value;
+  if (v >= 10) W = Math.min(64000, Math.round(v));
+  renderWidths();
+  clearTimeout(benchTimer); benchTimer = setTimeout(requestBench, 400);   // time this width too (after typing stops)
+};
 
 function parseInput() {
   const txt = $("scr").value.trim().replace(/\r?\n+/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "");
@@ -169,23 +188,30 @@ function parseInput() {
     m.className = "msg";
     m.textContent = `${p.n}x${p.n} board, Manhattan distance ${manhattan(p.board, p.n)}.`;
   } catch (e) { m.className = "msg bad"; m.textContent = e.message; }
-  renderWidths(); updateButton();
+  requestBench(); renderWidths(); updateButton();
 }
 $("scr").oninput = parseInput;
-function updateButton() { $("solve").disabled = !parsed || running || !posPerSec; }
+function updateButton() { $("solve").disabled = !parsed || running || !ready; }
 
 worker.onmessage = ({ data }) => {
-  if (data.type === "ready") { $("device").textContent = `(running on ${data.backend})`; worker.postMessage({ type: "bench" }); }
-  else if (data.type === "bench") { posPerSec = data.posPerSec; renderWidths(); updateButton(); }
+  if (data.type === "ready") {
+    ready = true;
+    $("device").textContent = `(running on ${data.backend}${data.adapter ? ": " + data.adapter : ""})`;
+    requestBench(); updateButton();
+  } else if (data.type === "bench") {
+    Object.assign(costs[data.n] ??= {}, data.layerMs);
+    for (const w in data.layerMs) benching.delete(`${data.n}:${w}`);
+    window.__benchInfo = data; renderWidths();
+  }
   else if (data.type === "progress") {
     const tot = Math.max(data.depth + 1, 1.35 * data.md);
     $("bar").firstElementChild.style.width = `${Math.min(99, 100 * data.depth / tot)}%`;
     $("runmsg").textContent = `Searching… depth ${data.depth}${isFinite(data.best) ? `, best so far ${data.best} moves` : ""} · ${data.elapsed.toFixed(1)} s`;
-  } else if (data.type === "done") finish(data.result, data.W);
+  } else if (data.type === "done") { window.__calls = data.calls; finish(data.result, data.W); }
   else if (data.type === "cancelled") { stop(); $("runmsg").textContent = "Cancelled."; }
   else if (data.type === "error") {
     stop(); $("runmsg").className = "msg bad"; $("runmsg").textContent = "Error: " + data.message;
-    if (!posPerSec) $("device").textContent = "(could not start)";
+    if (!ready) $("device").textContent = "(could not start)";
   }
 };
 worker.postMessage({ type: "init" });
@@ -205,6 +231,7 @@ function stop() { running = false; updateButton(); $("cancel").classList.add("hi
 
 function finish(r, usedW) {
   stop();
+  window.__lastSolve = r && { ...r, moves: undefined, W: usedW, estimate: estSeconds(usedW, r.md, solving.n) };
   if (!r) { $("runmsg").className = "msg bad"; $("runmsg").textContent = "No solution found within the depth limit; try a wider beam."; return; }
   const end = replay(solving.board, solving.n, r.moves);
   if (!end || !isGoal(end)) { $("runmsg").className = "msg bad"; $("runmsg").textContent = "Internal error: the solution did not replay."; return; }

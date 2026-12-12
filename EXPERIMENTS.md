@@ -1727,3 +1727,146 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
      to 2^18 cells, and halves bandwidth), or a hand-written WGSL conv net for this one architecture (TF.js WebGPU as the
      cheaper try). Lengths are not comparable to `beam_gpu.py` runs: the browser beam has no symmetry views/ensembles and
      its batch shapes differ, so ties can break differently.
+17. v16: Daanbe layer sets with coarse pairs; 32-channel student; prefilter and cascade (Dec 12 2026; one seed each; dev boards
+   only: the DCA test split, Korf-50 and report_10x10 stay untouched; code at 3004cf8 "beam prefilter and cascade; per-file layer gap";
+   files `train/data/lay3_*`, `dev29_*`, `train/models/v16*`, `v15a_eval_v16a.log`; runners `train/data/v16_all.sh`, `v16_lay3.sh`,
+   `v16_train.sh`, `dev29_run.sh`, `dev29_eq_after.sh`, reports `v16_boards_check.py`, `v16_train_report.py`, `dev29_report.py`,
+   `v16_replay.py`, local).
+   Move head pilot (Claude's sandbox pilot, CPU, v12b, not a GPU result): 1,959 records x 64 positions from v12b's own W=100 beam on
+   44 fresh 6x6 boards (5 held out). A head on v12b's trunk predicting v12b's own value of each child (trunk frozen with 1 or 3 residual
+   blocks; trunk tuned at lr 1e-3 or 1e-4 with a value-keeping loss; 1,500-2,500 steps x 128): held-out mean error 1.60 (untrained =
+   parent value + dMD) -> 1.39-1.44, against a spread of 2.96 among a layer's children; share of the best M children that are in the
+   head's best 1.25 M: 0.74 -> 0.75-0.78 (tuned at lr 1e-3: 0.80, with the value itself drifting by 0.8-6). Training loss about equal
+   to held-out error: under-fit, not short of data. Dropped; code not committed. Parent proxy in the real beam (8 fresh 6x6 boards,
+   W=100): 70.7 / 80.2 / 87.1 / 95.7% of kept positions within a = 1 / 1.25 / 1.5 / 2; total moves 1517 plain, 1547 (a=1.25), 1551
+   (a=1.5), 1517 (a=2, 0.79x the network positions).
+   Code (3004cf8; all seven test files passed first, "all passed" each): `beam_gpu.py --prefilter A` scores only each board's best
+   ceil(A x W) children by a proxy: the parent's score + c x the move's change in MD (c fitted per board from the children scored so far;
+   a state reached from several parents takes the lowest proxy), or with `--proxy-model NET` that net's score of every child (a
+   cascade); `--prefilter-check` scores every child as usual and reports the share of each layer's kept positions the proxy ranks within
+   a x W (a = 1, 1.25, 1.5, 2); every run prints network positions per board. `train.py --layers FILE.npz@weight@gap` gives a file its
+   own gap. Off by default; with them off the search is unchanged (checked below: identical solution strings). No code bug found during
+   the runs. One runner bug, mine (not repo code): `gen_data boards` writes to a file argument, not stdout; fixed before any data was
+   made. The layer build was killed once at board 100 (editor closed) and rerun from the start with the same command.
+   Boards: TRAINING `gen_data boards 8 500 3208000000000` -> `lay3_boards_8x8.txt` (seed prefix 32 never used before; the binary
+   reproduces item 12's `boards 8 500 2608000000000` byte for byte). 500 distinct, no repeats with the 17,534 boards of every other
+   board file in train/data, train/ext, data.
+   Layer set: `layers.py build lay3_boards_8x8.txt lay3_8x8.npz --model v15a.pt --amp --blend 0 --W 1000 --model2 dca:DAANBE --W2 250
+   --teacher dca:DAANBE --every 8 --m 128`: 500 boards (500 solved, 500 by the second beam) -> 26,809 records x 128; teacher spread within
+   a record mean 9.3, median 8.0 moves; wall 3435 s (6.8 s/board). Mixed records 26,495; Daanbe's value of v15a's beam positions minus
+   its own beam's, same board and depth: mean +1.98 moves (v15a's worse on 77% of records).
+   Training, 30k steps, seed 0, the exact v15a command (`v15_train.sh v15a`) with one change each; checkpoint args differ from v15a's
+   only in that (and out): v16a appends `lay3_8x8.npz@0.25@4` to `--layers` (logged "weight 0.25, gap 4"; 24,136 training records, 2,000
+   held out); v16s `--ch 32` (151,489 parameters vs 597,889). v16a 132.9 min, v16s 119.9 (v15a 140.2; the teachers dominate a step, so the
+   small net trains barely faster). teacher_loss first -> last window: v15a 0.399 -> 0.206, v16a 0.426 -> 0.211, v16s 0.416 -> 0.229.
+   layers_loss_*:
+   | File | v15a | v16a | v16s |
+   |---|---|---|---|
+   | lay_8x8 | 0.272 -> 0.036 | 0.280 -> 0.037 | 0.321 -> 0.053 |
+   | life_5x5 / life_6x6 | 0.630 -> 0.249 / 0.661 -> 0.247 | 0.641 -> 0.265 / 0.667 -> 0.267 | 0.662 -> 0.300 / 0.691 -> 0.304 |
+   | life_7x7 / life_8x8 | 0.645 -> 0.245 / 0.734 -> 0.274 | 0.656 -> 0.265 / 0.742 -> 0.304 | 0.673 -> 0.306 / 0.761 -> 0.348 |
+   | life_9x9 / life_10x10 | 0.741 -> 0.269 / 0.738 -> 0.264 | 0.747 -> 0.294 / 0.750 -> 0.291 | 0.774 -> 0.340 / 0.772 -> 0.330 |
+   | lay3_8x8 (gap 4) | | 0.689 -> 0.075 | |
+   End of training, grand_pairs / child_pairs / child_top1 against each size's teacher (logged last evals; v15a's `--eval-only` with
+   v16a's arguments reproduces its logged eval exactly on every shared metric):
+   | File (teacher) | v15a | v16a | v16s |
+   |---|---|---|---|
+   | exact 4x4 | 0.923 / 0.942 / 0.904 | 0.919 / 0.939 / 0.897 | 0.918 / 0.936 / 0.896 |
+   | dca_5x5 | 0.894 / 0.925 / 0.938 | 0.889 / 0.918 / 0.920 | 0.885 / 0.919 / 0.926 |
+   | dca_6x6 | 0.921 / 0.933 / 0.918 | 0.920 / 0.929 / 0.924 | 0.915 / 0.930 / 0.918 |
+   | dca_7x7 | 0.907 / 0.914 / 0.902 | 0.909 / 0.910 / 0.893 | 0.898 / 0.896 / 0.883 |
+   | op2_6x6 | 0.910 / 0.923 / 0.918 | 0.910 / 0.922 / 0.912 | 0.907 / 0.921 / 0.917 |
+   | op2_7x7 | 0.897 / 0.907 / 0.890 | 0.894 / 0.905 / 0.883 | 0.876 / 0.896 / 0.870 |
+   | op3_6x6 | 0.919 / 0.934 / 0.923 | 0.918 / 0.930 / 0.907 | 0.910 / 0.924 / 0.912 |
+   | op3_7x7 | 0.884 / 0.905 / 0.893 | 0.890 / 0.907 / 0.895 | 0.874 / 0.892 / 0.880 |
+   | dca_8x8 (Daanbe) | 0.941 / 0.937 / 0.930 | 0.934 / 0.936 / 0.923 | 0.927 / 0.935 / 0.923 |
+   | op_8x8 (Daanbe) | 0.932 / 0.909 / 0.854 | 0.925 / 0.903 / 0.854 | 0.928 / 0.892 / 0.839 |
+   | op2_8x8 (Daanbe) | 0.927 / 0.922 / 0.920 | 0.927 / 0.924 / 0.917 | 0.913 / 0.919 / 0.913 |
+   | 10x10 (v9/v3 6-net ensemble) | 0.841 / 0.830 / 0.694 | 0.839 / 0.834 / 0.693 | 0.825 / 0.825 / 0.684 |
+   Layer files, layer_pairs held-out / on training records (layer_top held-out); v15a = `--eval-only` with v16a's arguments; lay3 at its
+   own gap 4, the others at 2. v15a's scores on life_5x5-8x8 and v16a's on lay3 are flattered (that net's own beam chose the positions).
+   | File | v15a | v16a | v16s |
+   |---|---|---|---|
+   | lay_8x8 | 0.978 / 0.986 (0.650) | 0.978 / 0.985 (0.647) | 0.974 / 0.977 (0.641) |
+   | life_5x5 | 0.882 / 0.899 (0.643) | 0.876 / 0.891 (0.635) | 0.864 / 0.877 (0.620) |
+   | life_6x6 | 0.882 / 0.898 (0.615) | 0.872 / 0.887 (0.601) | 0.863 / 0.871 (0.595) |
+   | life_7x7 | 0.873 / 0.900 (0.584) | 0.863 / 0.891 (0.569) | 0.855 / 0.873 (0.556) |
+   | life_8x8 | 0.839 / 0.885 (0.554) | 0.826 / 0.868 (0.538) | 0.812 / 0.847 (0.528) |
+   | life_9x9 | 0.845 / 0.884 (0.547) | 0.830 / 0.873 (0.531) | 0.820 / 0.849 (0.521) |
+   | life_10x10 | 0.853 / 0.885 (0.546) | 0.840 / 0.877 (0.530) | 0.831 / 0.855 (0.519) |
+   | lay3_8x8 | 0.737 / 0.749 (0.447) | 0.849 / 0.972 (0.496) | |
+   v16a on lay3 over training (held-out / train): 0.709 / 0.794 at 2k steps, 0.824 / 0.951 at 12k, 0.851 / 0.970 at 24k, 0.849 / 0.972 at
+   30k: held-out flat from about 16k while the training records keep climbing, a 0.12 gap (lay_8x8: 0.007; life files 0.015-0.043).
+   Search, `--amp --blend 0`, default retry; v15a = dev28 (its 8x8 W=4000 rerun here gives identical solution strings, 12.19 vs 12.23
+   s/board), Daanbe = dev25. All boards solved and 0 retried in every run; all solutions replayed (`dev29_report.py` via compare.py, 50
+   files; the 910 solutions of the 34 new files again by separate code in `v16_replay.py`, 0 bad). moves/MD (s/board):
+   | Run | dev_5x5 (30) | dev_6x6 (30) | dev_7x7 (30) | dev_8x8 (20) | dev2_8x8 (40) | 8x8 combined (60) | dev_9x9 (30) | dev_10x10 (10) | dev2_10x10 (20) | 10x10 combined (30) |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | v15a W=1000 | 1.3284 (0.62) | 1.3192 (1.02) | 1.3289 (2.10) | 1.3138 (4.01) | 1.3085 (3.32) | 1.3103 (3.55) | 1.3114 (7.38) | 1.3257 (12.43) | 1.3215 (11.68) | 1.3229 (11.93) |
+   | v16a W=1000 | 1.3309 (0.63) | 1.3216 (1.00) | 1.3304 (2.08) | 1.3095 (3.96) | 1.3104 (3.31) | 1.3101 (3.53) | 1.3100 (7.47) | 1.3306 (12.47) | 1.3313 (11.73) | 1.3311 (11.98) |
+   | v16s W=1000 | 1.3301 (0.41) | 1.3216 (0.57) | 1.3178 (0.99) | 1.3272 (1.97) | 1.3171 (1.54) | 1.3204 (1.68) | 1.3169 (3.16) | 1.3244 (5.81) | 1.3223 (5.22) | 1.3230 (5.42) |
+   | v15a W=4000 |  | 1.3099 (3.05) | 1.3133 (7.35) | 1.3013 (12.45) | 1.2947 (12.12) | 1.2969 (12.23) |  |  |  |  |
+   | v16a W=4000 |  |  |  | 1.2986 (12.55) | 1.2959 (12.09) | 1.2968 (12.24) |  |  |  |  |
+   | v16s W=2500 |  |  |  | 1.3089 (3.77) | 1.3038 (3.34) | 1.3055 (3.48) |  | 1.3148 (12.58) | 1.3130 (10.87) | 1.3136 (11.44) |
+   | v16s W=9000 |  |  |  | 1.2983 (11.75) | 1.2922 (11.47) | 1.2943 (11.56) |  |  |  |  |
+   v16s's time at W=1000 as a share of v15a's: 0.66 (5x5), 0.56, 0.47, 0.47 (8x8), 0.43 (9x9), 0.45 (10x10). Network positions per board at
+   W=1000 are the same for all three nets (v16a: 227k / 438k / 736k / 1.15M / 1.69M / 2.35M at 5x5 / 6x6 / 7x7 / 8x8 / 9x9 / 10x10).
+   Equal-time widths, picked from the W=1000 s/board alone (v16s 1.69 s at 8x8, 5.42 at 10x10) assuming time ~ W^0.89 as v15a's 8x8 W=1000
+   -> 4000 (3.55 -> 12.23 s), rounded to 500: 2500 (8x8, vs v15a W=1000; exact 2300), 9000 (8x8, vs v15a W=4000; 9200), 2500 (10x10, vs
+   v15a W=1000; 2400). Measured: 3.48 vs 3.55, 11.56 vs 12.23, 11.44 vs 11.93 s/board, so v16s is at or slightly under v15a's time in each.
+   Shorter / equal / longer (change in summed moves):
+   | Comparison | dev_5x5 | dev_6x6 | dev_7x7 | dev_8x8 | dev2_8x8 | 8x8 combined | dev_9x9 | dev_10x10 | dev2_10x10 | 10x10 combined | 9x9 + 10x10 (60) | 5x5-8x8 (150) |
+   |---|---|---|---|---|---|---|---|---|---|---|---|---|
+   | v16a vs v15a, W=1000 | 1 / 25 / 4 (+0.19%) | 4 / 19 / 7 (+0.18%) | 9 / 9 / 12 (+0.11%) | 12 / 1 / 7 (-0.32%) | 17 / 6 / 17 (+0.14%) | 29 / 7 / 24 (-0.02%) | 17 / 1 / 12 (-0.11%) | 5 / 1 / 4 (+0.38%) | 5 / 2 / 13 (+0.74%) | 10 / 3 / 17 (+0.62%) | 27 / 4 / 29 (+0.31%) | 43 / 60 / 47 (+0.05%) |
+   | v16s vs v15a, W=1000 | 0 / 28 / 2 (+0.13%) | 3 / 21 / 6 (+0.18%) | 17 / 4 / 9 (-0.83%) | 4 / 2 / 14 (+1.02%) | 11 / 6 / 23 (+0.65%) | 15 / 8 / 37 (+0.77%) | 11 / 1 / 18 (+0.42%) | 5 / 1 / 4 (-0.09%) | 9 / 1 / 10 (+0.06%) | 14 / 2 / 14 (+0.01%) | 25 / 3 / 32 (+0.18%) | 35 / 61 / 54 (+0.33%) |
+   | v16a vs v16s, W=1000 | 1 / 27 / 2 (+0.06%) | 6 / 18 / 6 (+0.00%) | 7 / 6 / 17 (+0.95%) | 14 / 2 / 4 (-1.33%) | 22 / 6 / 12 (-0.51%) | 36 / 8 / 16 (-0.78%) | 18 / 2 / 10 (-0.52%) | 3 / 0 / 7 (+0.47%) | 8 / 1 / 11 (+0.68%) | 11 / 1 / 18 (+0.61%) | 29 / 3 / 28 (+0.13%) | 50 / 59 / 41 (-0.28%) |
+   | v16a vs v15a, W=4000 |  |  |  | 11 / 2 / 7 (-0.21%) | 17 / 7 / 16 (+0.09%) | 28 / 9 / 23 (-0.01%) |  |  |  |  |  |  |
+   | v16a W=4000 vs W=1000 |  |  |  | 14 / 4 / 2 (-0.84%) | 33 / 3 / 4 (-1.10%) | 47 / 7 / 6 (-1.01%) |  |  |  |  |  |  |
+   | v16s W=2500 vs v15a W=1000 (equal time) |  |  |  | 10 / 1 / 9 (-0.37%) | 24 / 4 / 12 (-0.36%) | 34 / 5 / 21 (-0.36%) |  | 7 / 1 / 2 (-0.82%) | 12 / 1 / 7 (-0.65%) | 19 / 2 / 9 (-0.71%) |  |  |
+   | v16s W=9000 vs v15a W=4000 (equal time) |  |  |  | 10 / 3 / 7 (-0.23%) | 21 / 7 / 12 (-0.19%) | 31 / 10 / 19 (-0.20%) |  |  |  |  |  |  |
+   | v16s W=2500 vs v15a W=4000 |  |  |  | 4 / 3 / 13 (+0.58%) | 8 / 10 / 22 (+0.71%) | 12 / 13 / 35 (+0.67%) |  |  |  |  |  |  |
+   Over all 210 boards at W=1000: v16a vs v15a 70 / 64 / 76 (+0.18%), v16s vs v15a 60 / 64 / 86 (+0.25%).
+   Against Daanbe's own net in our beam (dev25), moves/MD (s/board) and shorter / equal / longer:
+   | Run | dev_8x8 | dev2_8x8 | 8x8 combined |
+   |---|---|---|---|
+   | Daanbe W=1000 | 1.3001 (14.73) | 1.2938 (12.88) | 1.2959 (13.50) |
+   | Daanbe W=4000 | 1.2874 (49.96) | 1.2829 (48.94) | 1.2844 (49.28) |
+
+   | Comparison | dev_8x8 | dev2_8x8 | 8x8 combined |
+   |---|---|---|---|
+   | v15a vs Daanbe, W=1000 | 3 / 2 / 15 (+1.05%) | 5 / 8 / 27 (+1.14%) | 8 / 10 / 42 (+1.11%) |
+   | v16a vs Daanbe, W=1000 | 5 / 2 / 13 (+0.72%) | 6 / 5 / 29 (+1.28%) | 11 / 7 / 42 (+1.10%) |
+   | v16s vs Daanbe, W=1000 | 1 / 1 / 18 (+2.08%) | 4 / 5 / 31 (+1.80%) | 5 / 6 / 49 (+1.89%) |
+   | v15a vs Daanbe, W=4000 | 1 / 2 / 17 (+1.09%) | 7 / 4 / 29 (+0.91%) | 8 / 6 / 46 (+0.97%) |
+   | v16a vs Daanbe, W=4000 | 3 / 2 / 15 (+0.87%) | 5 / 7 / 28 (+1.01%) | 8 / 9 / 43 (+0.96%) |
+   | v15a W=4000 vs Daanbe W=1000 (about equal time) | 7 / 4 / 9 (+0.09%) | 14 / 9 / 17 (+0.07%) | 21 / 13 / 26 (+0.08%) |
+   | v16a W=4000 vs Daanbe W=1000 (about equal time) | 10 / 2 / 8 (-0.12%) | 15 / 7 / 18 (+0.16%) | 25 / 9 / 26 (+0.07%) |
+   | v16s W=2500 vs Daanbe W=1000 | 5 / 2 / 13 (+0.68%) | 11 / 4 / 25 (+0.78%) | 16 / 6 / 38 (+0.74%) |
+   | v16s W=9000 vs Daanbe W=1000 (11.56 vs 13.50 s) | 9 / 2 / 9 (-0.14%) | 19 / 6 / 15 (-0.12%) | 28 / 8 / 24 (-0.13%) |
+   Prefilter, v15a as the main network, 8x8. (a) `--prefilter-check`, W=1000, dev_8x8: share of each layer's kept positions that the
+   proxy ranks within a x W, a = 1 / 1.25 / 1.5 / 2: parent proxy 67.90 / 77.84 / 85.41 / 94.84%; v16s as proxy 76.81 / 86.67 / 93.07 /
+   98.79%. Both runs give dev28's solution strings exactly (4.20 and 5.46 s/board vs 4.01: the check itself, and v16s scoring every
+   child). (b) W=4000 (v15a plain = the rerun):
+   | Run | dev_8x8 | dev2_8x8 | 8x8 combined | network positions / board | proxy net positions / board | vs plain W=4000 | vs plain W=1000 |
+   |---|---|---|---|---|---|---|---|
+   | v15a plain | 1.3013 (12.40) | 1.2947 (12.09) | 1.2969 (12.19) | 4,522,709 | | | 44 / 10 / 6 (-1.02%) |
+   | --prefilter 2, parent proxy | 1.3041 (10.37) | 1.2974 (10.41) | 1.2996 (10.40) | 3,347,936 (0.74x) | | 18 / 16 / 26 (+0.21%) | 39 / 10 / 11 (-0.81%) |
+   | --prefilter 1.25, proxy v16s | 1.3035 (11.65) | 1.2983 (10.93) | 1.3001 (11.17) | 2,095,634 (0.46x) | 4,536,245 | 22 / 14 / 24 (+0.24%) | 35 / 13 / 12 (-0.78%) |
+   | --prefilter 1.5, proxy v16s | 1.3019 (12.46) | 1.2953 (12.17) | 1.2975 (12.27) | 2,508,585 (0.55x) | 4,524,101 | 17 / 19 / 24 (+0.05%) | 44 / 11 / 5 (-0.98%) |
+   Run-to-run noise estimate: v16a's new data is 8x8 only; against v15a at the other sizes, W=1000: 5x5-7x7 14 / 53 / 23 (+0.15%), 9x9
+   17 / 1 / 12 (-0.11%), 10x10 10 / 3 / 17 (+0.62%), 9x9 + 10x10 27 / 4 / 29 (+0.31%). Up to about 0.6% at one size, as in item 14.
+   Takeaway: (1) Daanbe-labelled layer sets from v15a's beam with coarse pairs (gap 4) add nothing at 8x8: -0.02% at W=1000 (29 / 7 /
+   24), -0.01% at W=4000 (28 / 9 / 23), and v16a is no closer to Daanbe's net (+1.10% / +0.96%). The held-out agreement on the new file
+   rises 0.737 -> 0.849 but the training records reach 0.972: the file's pairs are memorised even at gap 4 (why, e.g. 128 positions per
+   record from only 500 boards, is not separated), and as with v11 and v13's lay2 the held-out gain does not carry into search. v16a is also 0.62% longer at 10x10 (10 / 3 /
+   17), at the edge of the noise. (2) The 32-channel student is 2.1-2.3x faster at 7x7-10x10 at equal width and 0.33% longer over 5x5-8x8
+   (+0.77% at 8x8, level at 10x10, -0.83% at 7x7). At equal time it is shorter than v15a everywhere it was run: 8x8 -0.36% (vs W=1000,
+   34 / 5 / 21) and -0.20% (vs W=4000, 31 / 10 / 19), 10x10 -0.71% (19 / 2 / 9). v16s at W=9000 is level with Daanbe's net at W=1000 in
+   less time (-0.13%, 28 / 8 / 24, 11.56 vs 13.50 s/board), as v15a W=4000 was (+0.08%). These are 1.2-2.4 paired SE (8x8 vs W=1000:
+   -1.57 moves/board, SE 0.83; vs W=4000: -0.87, SE 0.73; 10x10: -6.00, SE 2.55), so v16s at equal time is a small gain at most; the widths were set from one
+   measured width. (3) Prefilter: the parent proxy at a = 2 cuts network positions to 0.74x and time to 0.85x at W=4000 for +0.21%
+   (18 / 16 / 26), keeping 79% of W=4000's gain over W=1000 (-0.81% of -1.02%). The cascade with v16s ranks children better (93% of kept
+   positions within 1.5 W vs 85%) and at a = 1.5 loses only +0.05%, but scoring every child with v16s costs about what it saves (12.27
+   vs 12.19 s/board; a = 1.25: 11.17 s, +0.24%): with v15a only ~2x v16s's cost per position (W=1000: 3.55 vs 1.68 s/board), this cascade does not pay. The pilot's
+   parent-proxy shares (6x6, v12b, W=100: 70.7 / 80.2 / 87.1 / 95.7%) carry over to v15a at 8x8 W=1000 (67.9 / 77.8 / 85.4 / 94.8%).
+   One seed each; v16s's equal-time widths were picked on these same dev boards' timings; nothing here was used for selection.

@@ -11,6 +11,8 @@
 7. build --life with a network teacher and with --teacher life; the life report; training on a lifetime file
 8. --layers-sub, --layers-each, per-file losses
 9. --layers FILE.npz@weight@gap: a file's own gap
+10. rollout: the stored outcomes equal a direct beam from each position (unsolved = the cap), the source's labels are
+    carried over, the same seed picks the same positions; rollout-check; training on an outcome file
 """
 import json
 import os
@@ -339,4 +341,49 @@ r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps"
                     npz + "@1@2@3", "--out", o], capture_output=True, text=True)
 assert r.returncode != 0 and "expected FILE.npz" in r.stderr
 print("9. --layers FILE.npz@weight@gap: ok")
+
+# 10 --------------------------------------------------------------------------------------------------------------
+# rollout: outcomes = the length of the solution a narrow beam finds from each sampled position
+ro1, ro2 = os.path.join(tmp, "ro1.npz"), os.path.join(tmp, "ro2.npz")
+for out_, w_ in ((ro1, "12"), (ro2, "30")):
+    r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "rollout", npz3, out_, "--model", stu, "--W", w_, "--records", "9",
+                        "--sub", "5", "--seed", "4", "--K", "4", "--device", "cpu"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert "9 records x 5" in r.stdout
+src_, a1, a2 = np.load(npz3), np.load(ro1), np.load(ro2)
+assert a1["cells"].shape == (9, 5, N) and a1["t"].shape == (9, 5) and (a1["cells"] == a2["cells"]).all()   # same seed
+assert str(a1["kind"]) == "rollout" and int(a1["W"]) == 12 and int(a2["W"]) == 30
+for i in range(9):                                   # each record: 5 distinct positions of one source record, labels kept
+    cand = [k for k in range(len(src_["cells"])) if src_["board"][k] == a1["board"][i] and src_["depth"][k] == a1["depth"][i]]
+    assert len(cand) == 1
+    rows = {tuple(x): j for j, x in enumerate(src_["cells"][cand[0]].tolist())}
+    js = [rows[tuple(x)] for x in a1["cells"][i].tolist()]
+    assert len(set(js)) == 5
+    assert np.allclose(a1["t0"][i], src_["t"][cand[0]][js]) and (a1["life"][i] == src_["life"][cand[0]][js]).all()
+Sr = bg.Searcher(n, "cpu", [ly.load_spec(stu, n, "cpu")], "net", 4)
+flat = a1["cells"].reshape(-1, N).tolist()
+capsr = [3 * bg.manhattan(b, n) + 50 for b in flat]
+want = Sr.solve_batch(flat, 12, capsr)
+for b, w_, got, ok_, cap_ in zip(flat, want, a1["t"].reshape(-1), a1["solved"].reshape(-1), capsr):
+    assert (w_ is not None) == bool(ok_) and got == (len(w_) if w_ is not None else cap_)
+assert a1["solved"].sum() >= 20, "too few rollouts solved for the test to mean anything"
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "rollout-check", ro1, "--model", stu, "--other", ro1, "--device", "cpu"],
+                   capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+blk = r.stdout.split("referee = rollout W=12")[1].strip().splitlines()[2:5]
+assert len(blk) == 3 and all(x.split()[2] in ("1.0000", "n/a") for x in blk), blk     # a file agrees with itself
+assert "referee = teacher" in r.stdout                  # the source file had a network teacher
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "rollout-check", ro1, "--model", stu, "--other", ro2, "--device", "cpu"],
+                   capture_output=True, text=True)
+assert r.returncode == 0 and "referee = rollout W=30" in r.stdout, r.stderr[-2000:]
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "rollout-check", npz3, "--model", stu, "--device", "cpu"],
+                   capture_output=True, text=True)
+assert r.returncode != 0
+o = os.path.join(tmp, "rot.pt")
+r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps", "3", "--eval-every", "3", "--bs", "32",
+                    "--ch", "8", "--blocks", "1", "--device", "cpu", "--label-weight", "0", "--layers", ro1 + "@0.25@1",
+                    "--layers-share", "1", "--out", o], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+assert json.load(open(o.replace(".pt", "_log.json")))[-1]["layers_loss_ro1"] > 0
+print(f"10. rollout ({int(a1['solved'].sum())}/45 solved at W=12), rollout-check, training on an outcome file: ok")
 print("all passed")

@@ -10,6 +10,8 @@ These records supply that comparison, for a teacher whose values are coherent ac
          [--model2 SPEC --W2 250] [--agg mean] [--amp] [--blend 0] [--K 12] [--batch auto] [--first 0] [--count N]
          [--seed 0]
          [--life DELTA [--life-scale 4]]   (--teacher may then be the word life)
+  python train/layers.py rollout IN.npz OUT.npz --model SPEC [--W 64] [--records N] [--sub 32]
+  python train/layers.py rollout-check OUT.npz --model SPEC [--other OUT2.npz]
   python train/layers.py agree FILE.npz --model SPEC[,SPEC...] [--agg mean|smean] [--gap 2] [--amp]
 
 SPEC: one of our checkpoints, dca:FORKDIR, or dca:PATH/model_state_dict.pt (see xsearch.load_dca_net).
@@ -31,6 +33,20 @@ checks that idea where a real teacher exists (FILE built with --life and a netwo
 beam it was): for pairs of a record whose lifetimes differ by at least 8 / 16 / 32 layers, how often the teacher and
 the net each agree with the lifetime order, and, where the net ranks the shorter-lived position better, whose side the
 teacher takes. Above one half there, lifetimes know something the net does not.
+Outcomes (rollout): the most direct teacher, and one that needs no network. For sampled positions of a layer file, run
+a narrow beam from each position to the goal and record the length of the solution it finds: a real, replayed upper
+bound on that position's distance. Positions of one record are at the same depth of the same board, so their outcomes
+compare directly: which of them the search itself finishes shorter from. Unlike a lifetime (how long the beam kept a
+line), an outcome also exists for the lines the beam dropped.
+  python train/layers.py rollout IN.npz OUT.npz --model SPEC [--W 64] [--records N] [--sub 32] [--seed 0] [--amp]
+writes OUT.npz in the layer-set format with t = solution length in moves (unsolved within the depth cap: the cap), so
+it trains like any layer set: train.py --layers OUT.npz@weight@gap, gap in moves. The source's own labels are kept
+as t0 (and life, src) for the check below.
+  python train/layers.py rollout-check OUT.npz --model SPEC [--other OUT2.npz] [--amp]
+asks whether outcomes carry information the net lacks. Referees: the source file's network teacher (t0), if it had
+one, and --other, the same positions rolled out at another width. For pairs of a record whose outcomes differ by at
+least 4 / 8 / 12 moves: how often the net and each referee order them as the outcome does, and, where the net orders
+them the other way, whose side the referee takes (above one half: the outcome knows something the net does not).
 agree prints how well --model ranks each record compared with the stored teacher values: layer_pairs / layer_top
 (train.layer_agreement), overall and by third of each board's search, next to Manhattan distance as the scorer.
 """
@@ -275,6 +291,109 @@ def life_cmd(a):
                   f"{f((dt * dh) > 0, c):>9s} | {int(x.sum()):24,d} {f(dt < 0, x):>18s}")
 
 
+def rollout(a):
+    dev = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
+    z = np.load(a.inp)
+    n = int(z["n"])
+    cells = z["cells"]
+    R, M, N = cells.shape
+    rng = np.random.default_rng(a.seed)
+    rec = rng.permutation(R)[:a.records] if a.records else np.arange(R)
+    rec.sort()
+    sub = min(a.sub, M) if a.sub else M
+    cols = np.stack([np.sort(rng.choice(M, sub, replace=False)) for _ in rec])
+    pick_ = lambda x: x[rec[:, None], cols]  # noqa: E731
+    C = pick_(cells)
+    flat = C.reshape(-1, N)
+    S = bg.Searcher(n, dev, [load_spec(m, n, dev) for m in a.model.split(",")], "net", a.K, amp=a.amp, blend=a.blend,
+                    agg=a.agg, chunk=a.chunk)
+    bsz = max(1, 300000 // (3 * a.W)) if a.batch == "auto" else int(a.batch)
+    t = np.zeros(len(flat), np.float32)
+    solved = np.zeros(len(flat), bool)
+    t0 = time.time()
+    for i in range(0, len(flat), bsz):
+        bl = flat[i:i + bsz].tolist()
+        caps = [int(3 * bg.manhattan(b, n) + 50) for b in bl]
+        for j, (b, sol) in enumerate(zip(bl, S.solve_batch(bl, a.W, caps))):
+            if sol is not None:
+                assert bg.replay(b, n, sol), "rollout solution does not replay"
+                t[i + j], solved[i + j] = len(sol), True
+            else:
+                t[i + j] = caps[j]
+        done = min(len(flat), i + bsz)
+        print(f"  {done:,} / {len(flat):,} rollouts, {(time.time() - t0) / done * 1000:.0f} ms each", flush=True)
+    t, solved = t.reshape(len(rec), sub), solved.reshape(len(rec), sub)
+    extra = {}
+    if "t" in z:
+        extra["t0"] = pick_(z["t"])
+    for k in ("src", "life"):
+        if k in z and len(z[k]) == R:
+            extra[k] = pick_(z[k])
+    np.savez_compressed(a.out, cells=C, t=t, solved=solved, board=z["board"][rec], depth=z["depth"][rec], n=np.int32(n),
+                        m=np.int32(sub), model=a.model, W=np.int32(a.W), source=os.path.basename(a.inp),
+                        source_teacher=str(z["teacher"]) if "teacher" in z else "", kind="rollout", **extra)
+    sd = t.std(1)
+    print(f"{n}x{n}: {len(rec):,} records x {sub} from {os.path.basename(a.inp)} ({len(set(z['board'][rec].tolist()))} boards), "
+          f"beam W={a.W} of {a.model}: {int(solved.sum()):,} / {solved.size:,} solved; outcome mean {t.mean():.1f} moves, spread "
+          f"within a record: sd {sd.mean():.2f}, max - min {np.mean(t.max(1) - t.min(1)):.1f}; "
+          f"{(time.time() - t0) / solved.size * 1000:.0f} ms per rollout, {(time.time() - t0) / 60:.1f} min -> {a.out}")
+
+
+def _corr(x, y):
+    """Mean over records of the Pearson correlation between two (R, M) arrays (records with no spread skipped)."""
+    x = x - x.mean(1, keepdim=True)
+    y = y - y.mean(1, keepdim=True)
+    den = (x.pow(2).sum(1) * y.pow(2).sum(1)).sqrt()
+    ok = den > 0
+    return float(((x * y).sum(1)[ok] / den[ok]).mean()) if ok.any() else float("nan")
+
+
+def rollout_check(a):
+    dev = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
+    z = np.load(a.file)
+    if "kind" not in z or str(z["kind"]) != "rollout":
+        sys.exit("rollout-check needs a file written by layers.py rollout")
+    n = int(z["n"])
+    cells, ell = torch.from_numpy(z["cells"]), torch.from_numpy(z["t"]).double()
+    S = bg.Searcher(n, dev, [load_spec(m, n, dev) for m in a.model.split(",")], "net", 0, amp=a.amp, blend=a.blend,
+                    agg=a.agg, chunk=a.chunk)
+    h = score_all(S, cells).double()
+    refs = []
+    if "t0" in z and str(z["source_teacher"]) not in ("", "life"):
+        refs.append((f"teacher {os.path.basename(str(z['source_teacher']))[:24]}", torch.from_numpy(z["t0"]).double()))
+    if a.other:
+        o = np.load(a.other)
+        if o["cells"].shape != z["cells"].shape or not (o["cells"] == z["cells"]).all():
+            sys.exit("--other must hold the same positions (same source, --records, --sub and --seed)")
+        refs.append((f"rollout W={int(o['W'])}", torch.from_numpy(o["t"]).double()))
+    R, M = ell.shape
+    print(f"{os.path.basename(a.file)}: {R:,} records x {M}, {n}x{n}, rollouts W={int(z['W'])} of {z['model']}; unsolved "
+          f"{int((~z['solved']).sum())}; outcome sd within a record {float(ell.std(1).mean()):.2f} moves")
+    print(f"mean correlation within a record: outcome vs net score {_corr(ell, h):.3f}"
+          + "".join(f"; outcome vs {nm} {_corr(ell, r):.3f}; net vs {nm} {_corr(h, r):.3f}" for nm, r in refs))
+    dl = ell[:, None, :] - ell[:, :, None]            # > 0: i has the shorter outcome
+    dh = h[:, :, None] - h[:, None, :]                # < 0: the net prefers i
+    f = lambda q, w: f"{float(q[w].double().mean()):.4f}" if w.any() else "n/a"  # noqa: E731
+    for nm, r in [("", None)] + refs:
+        if r is None:
+            print("pairs (i's outcome at least D moves shorter than j's): share the net orders the same way")
+            print(f"{'D':>4s} {'pairs':>11s} {'net with outcome':>17s}")
+        else:
+            dr = r[:, :, None] - r[:, None, :]        # < 0: the referee prefers i
+            print(f"referee = {nm} (pairs where it has a preference)")
+            print(f"{'D':>4s} {'pairs':>11s} {'ref with outcome':>17s} {'ref with net':>13s} | {'net against outcome':>20s} "
+                  f"{'ref with outcome there':>23s}")
+        for D in (4, 8, 12):
+            v = dl >= D
+            if r is None:
+                print(f"{D:4d} {int(v.sum()):11,d} {f(dh < 0, v):>17s}")
+            else:
+                c = v & (dr != 0)
+                x = c & (dh > 0)
+                print(f"{D:4d} {int(c.sum()):11,d} {f(dr < 0, c):>17s} {f((dr * dh) > 0, c):>13s} | {int(x.sum()):20,d} "
+                      f"{f(dr < 0, x):>23s}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -303,14 +422,28 @@ def main():
     l.add_argument("file")
     l.add_argument("--model", required=True)
     l.add_argument("--gap", type=float, default=2.0)
-    for x in (p, q, l):
+    ro = sp.add_parser("rollout")
+    ro.add_argument("inp")
+    ro.add_argument("out")
+    ro.add_argument("--model", required=True)
+    ro.add_argument("--W", type=int, default=64)
+    ro.add_argument("--records", type=int, default=0, help="this many records, chosen at random (0 = all)")
+    ro.add_argument("--sub", type=int, default=32, help="positions per record, chosen at random (0 = all)")
+    ro.add_argument("--K", type=int, default=12)
+    ro.add_argument("--batch", default="auto")
+    ro.add_argument("--seed", type=int, default=0)
+    rc = sp.add_parser("rollout-check")
+    rc.add_argument("file")
+    rc.add_argument("--model", required=True)
+    rc.add_argument("--other", default=None)
+    for x in (p, q, l, ro, rc):
         x.add_argument("--agg", default="mean", choices=["mean", "max", "ucb", "smean"])
         x.add_argument("--blend", type=float, default=0.0)
         x.add_argument("--amp", action="store_true")
         x.add_argument("--chunk", type=int, default=16384)
         x.add_argument("--device", default="auto")
     a = ap.parse_args()
-    {"build": build, "agree": agree, "life": life_cmd}[a.cmd](a)
+    {"build": build, "agree": agree, "life": life_cmd, "rollout": rollout, "rollout-check": rollout_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

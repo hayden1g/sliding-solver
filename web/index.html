@@ -190,7 +190,10 @@ function parseInput() {
   } catch (e) { m.className = "msg bad"; m.textContent = e.message; }
   requestBench(); renderWidths(); updateButton();
 }
-$("scr").oninput = parseInput;
+$("scr").oninput = () => {
+  // a result shown for an earlier scramble must not sit next to a different one
+  $("result").classList.add("hidden"); pause(); parseInput();
+};
 function updateButton() { $("solve").disabled = !parsed || running || !ready; }
 
 worker.onmessage = ({ data }) => {
@@ -208,11 +211,23 @@ worker.onmessage = ({ data }) => {
     $("bar").firstElementChild.style.width = `${Math.min(99, 100 * data.depth / tot)}%`;
     $("runmsg").textContent = `Searching… depth ${data.depth}${isFinite(data.best) ? `, best so far ${data.best} moves` : ""} · ${data.elapsed.toFixed(1)} s`;
   } else if (data.type === "done") { window.__calls = data.calls; finish(data.result, data.W); }
-  else if (data.type === "cancelled") { stop(); $("runmsg").textContent = "Cancelled."; }
+  else if (data.type === "cancelled") { if (running) { stop(); $("runmsg").textContent = "Cancelled."; } }
   else if (data.type === "error") {
+    if (data.for === "bench") {   // the time estimate failed; a queued or running solve carries on
+      for (const k of [...benching]) if (k.startsWith(`${data.n}:`)) benching.delete(k);
+      console.warn("time estimate failed:", data.message);
+      return;
+    }
     stop(); $("runmsg").className = "msg bad"; $("runmsg").textContent = "Error: " + data.message;
     if (!ready) $("device").textContent = "(could not start)";
   }
+};
+worker.onerror = e => {   // the worker script itself failed (e.g. the ONNX Runtime download was blocked)
+  e.preventDefault?.();
+  ready = false; stop(); updateButton();
+  $("device").textContent = "(could not start)";
+  $("runmsg").className = "msg bad";
+  $("runmsg").textContent = "The solver could not start in this browser (" + (e.message || "worker failed to load") + "). Try reloading.";
 };
 worker.postMessage({ type: "init" });
 
@@ -222,20 +237,28 @@ $("solve").onclick = () => {
   $("cancel").classList.remove("hidden"); $("bar").classList.remove("hidden");
   $("bar").firstElementChild.style.width = "0";
   $("runmsg").className = "msg"; $("runmsg").textContent = "Starting…";
+  solving = { ...parsed, W };
+  $("scr").readOnly = true;   // the scramble stays as solved until the result is shown
   worker.postMessage({ type: "solve", n: parsed.n, board: parsed.board, W });
-  solving = parsed;
 };
 let solving = null;
 $("cancel").onclick = () => worker.postMessage({ type: "cancel" });
-function stop() { running = false; updateButton(); $("cancel").classList.add("hidden"); $("bar").classList.add("hidden"); }
+function stop() {
+  running = false; $("scr").readOnly = false; updateButton();
+  $("cancel").classList.add("hidden"); $("bar").classList.add("hidden");
+}
 
 function finish(r, usedW) {
   stop();
   window.__lastSolve = r && { ...r, moves: undefined, W: usedW, estimate: estSeconds(usedW, r.md, solving.n) };
   if (!r) { $("runmsg").className = "msg bad"; $("runmsg").textContent = "No solution found within the depth limit; try a wider beam."; return; }
+  if (!parsed || parsed.n !== solving.n || parsed.board.some((v, i) => v !== solving.board[i])) {
+    $("runmsg").className = "msg bad"; $("runmsg").textContent = "The scramble changed during the search; press Solve again.";
+    return;
+  }
   const end = replay(solving.board, solving.n, r.moves);
   if (!end || !isGoal(end)) { $("runmsg").className = "msg bad"; $("runmsg").textContent = "Internal error: the solution did not replay."; return; }
-  $("runmsg").textContent = usedW !== W ? `Not solved at width ${W}; solved on retry at width ${usedW}.` : "";
+  $("runmsg").textContent = usedW !== solving.W ? `Not solved at width ${solving.W}; solved on retry at width ${usedW}.` : "";
   $("sLen").textContent = r.length; $("sMd").textContent = r.md;
   $("sRatio").textContent = r.md ? (r.length / r.md).toFixed(3) : "–";
   $("sTime").textContent = r.seconds < 10 ? r.seconds.toFixed(1) + " s" : Math.round(r.seconds) + " s";

@@ -14,7 +14,9 @@ export const OFFSET_SCALE = 4.0, WALL_CLIP = 4, N_FEATURES = 12;
 
 // ---------- board helpers ----------
 export function parseBoard(text) {
-  const rows = text.trim().split("/").map(r => r.trim().split(/[\s,]+/).filter(Boolean).map(Number));
+  const rows = text.trim().split("/").map(r => r.trim().split(/[\s,]+/).filter(Boolean));
+  for (const r of rows) for (const tok of r) if (!/^\d+$/.test(tok)) throw new Error(`"${tok}" is not a tile number`);
+  for (let i = 0; i < rows.length; i++) rows[i] = rows[i].map(Number);
   const n = rows.length;
   if (n < 2 || rows.some(r => r.length !== n)) throw new Error(`expected ${n} rows of ${n} numbers separated by "/"`);
   const b = rows.flat();
@@ -106,7 +108,9 @@ export function features(cells, count, n, out) {
   return { x, md };
 }
 
-// ---------- hashing: two 32-bit Zobrist halves (xor), combined into a 53-bit key ----------
+// ---------- hashing: two 32-bit Zobrist halves, each a sum mod 2^32 (additive, as in beam_gpu.py; an XOR hash's
+// collisions can be built by linear algebra), combined into a 53-bit key. Keys only prune: every ending hit is
+// checked by replaying it, and every returned solution is replayed. ----------
 function makeZobrist(N, seed) {
   // splitmix32-style mixer: nonlinear outputs (a linear generator such as xorshift makes XOR-Zobrist keys
   // linearly dependent, and then distinct positions collide)
@@ -123,10 +127,14 @@ function makeZobrist(N, seed) {
   return { a, b };
 }
 const key = (h1, h2) => h1 * 2097152 + (h2 >>> 11); // 32 + 21 bits, exact in a double
+// hash half after the blank at z swaps with tile t at `to`: cell z goes 0 -> t, cell `to` goes t -> 0
+const hmove = (h, A, z, to, t, N) => (h - A[z * N] - A[to * N + t] + A[z * N + t] + A[to * N]) >>> 0;
 
 // ---------- solver ----------
 export class Solver {
   constructor(n, score, { K = 12, seenLayers = 32, chunk = 4096 } = {}) {
+    if (!(Number.isInteger(n) && n >= 2)) throw new Error("board size must be at least 2");
+    if (!(Number.isInteger(chunk) && chunk >= 1)) throw new Error("chunk must be a positive integer");
     this.n = n; this.N = n * n; this.score = score; this.seenLayers = seenLayers; this.chunk = chunk;
     this.Cells = this.N <= 256 ? Uint8Array : Uint16Array;
     this.Z = makeZobrist(this.N, 12345 + n);
@@ -136,8 +144,8 @@ export class Solver {
   hashOf(b) {
     const { a, b: bb } = this.Z, N = this.N;
     let h1 = 0, h2 = 0;
-    for (let i = 0; i < N; i++) { h1 ^= a[i * N + b[i]]; h2 ^= bb[i * N + b[i]]; }
-    return [h1 >>> 0, h2 >>> 0];
+    for (let i = 0; i < N; i++) { h1 = (h1 + a[i * N + b[i]]) >>> 0; h2 = (h2 + bb[i * N + b[i]]) >>> 0; }
+    return [h1, h2];
   }
 
   // Children of one position (cells at offset o in `src`), except undoing the previous move.
@@ -159,8 +167,7 @@ export class Solver {
           const to = rr * n + cc;
           if (to === s.prev) continue;
           const t = s.c[to];
-          const h1 = (s.h1 ^ a[s.z * N + 0] ^ a[s.z * N + t] ^ a[to * N + t] ^ a[to * N + 0]) >>> 0;
-          const h2 = (s.h2 ^ zb[s.z * N + 0] ^ zb[s.z * N + t] ^ zb[to * N + t] ^ zb[to * N + 0]) >>> 0;
+          const h1 = hmove(s.h1, a, s.z, to, t, N), h2 = hmove(s.h2, zb, s.z, to, t, N);
           const kk = key(h1, h2);
           if (dist.has(kk)) continue;
           dist.set(kk, d);
@@ -176,6 +183,14 @@ export class Solver {
     this.K = K;
   }
 
+  // The endings table's moves from a position to solved, replayed: null if the table hit was a hash collision.
+  verifiedTail(c, z, h1, h2) {
+    const tail = this.finish(c, z, h1, h2);
+    if (tail === null) return null;
+    const end = replay(Array.from(c), this.n, tail);
+    return end && isGoal(end) ? tail : null;
+  }
+
   // Walk down the endings table from a position; returns move letters (or null if the table is inconsistent).
   finish(c0, z0, h10, h20) {
     const n = this.n, N = this.N, { a, b: zb } = this.Z;
@@ -187,8 +202,7 @@ export class Solver {
         const rr = zr + DR[k], cc = zc + DC[k];
         if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
         const to = rr * n + cc, t = c[to];
-        const n1 = (h1 ^ a[z * N] ^ a[z * N + t] ^ a[to * N + t] ^ a[to * N]) >>> 0;
-        const n2 = (h2 ^ zb[z * N] ^ zb[z * N + t] ^ zb[to * N + t] ^ zb[to * N]) >>> 0;
+        const n1 = hmove(h1, a, z, to, t, N), n2 = hmove(h2, zb, z, to, t, N);
         if (this.endings.get(key(n1, n2)) === d - 1) {
           c[z] = t; c[to] = 0; z = to; h1 = n1; h2 = n2; d--; out += LET[k]; moved = true;
         }
@@ -202,6 +216,7 @@ export class Solver {
   // signal (AbortSignal). Returns {moves, depth} or null if no solution within the cap.
   async solve(board, { W = 1000, cap, onProgress, signal } = {}) {
     const n = this.n, N = this.N, { a, b: zb } = this.Z, Cells = this.Cells;
+    if (!(Number.isInteger(W) && W >= 1)) throw new Error("beam width must be a positive integer");
     const md0 = manhattan(board, n);
     cap = cap ?? 3 * md0 + 50;
     const t0 = Date.now();
@@ -211,8 +226,14 @@ export class Solver {
     const [r1, r2] = this.hashOf(board);
     let h1s = new Uint32Array([r1]), h2s = new Uint32Array([r2]);
     let bestLen = Infinity, best = null;
-    const d0 = this.endings.get(key(r1, r2));
-    if (d0 !== undefined) { bestLen = d0; best = { depth: 0, c: cells.slice(), z: zs[0], h1: r1, h2: r2 }; }
+    if (this.endings.get(key(r1, r2)) !== undefined) {
+      // within K moves of solved: the table's (shortest) solution, no search and no network call
+      const tail = this.verifiedTail(cells, zs[0], r1, r2);
+      if (tail !== null) {
+        this.lastStats = { layers: 0, scored: 0, fullLayers: 0, fullScored: 0, netSeconds: 0, seconds: (Date.now() - t0) / 1000 };
+        return { moves: tail, length: tail.length, md: md0, seconds: (Date.now() - t0) / 1000, ...this.lastStats };
+      }
+    }
     const layers = [];        // per depth: { par: Int32Array, mv: Uint8Array }
     const recent = [new Set([key(r1, r2)])];
     const maxKids = 3 * W + 4;
@@ -237,8 +258,7 @@ export class Solver {
           const to = rr * n + cc;
           if (to === prevs[p]) continue;
           const t = cells[po + to];
-          const n1 = (h1s[p] ^ a[z * N] ^ a[z * N + t] ^ a[to * N + t] ^ a[to * N]) >>> 0;
-          const n2 = (h2s[p] ^ zb[z * N] ^ zb[z * N + t] ^ zb[to * N + t] ^ zb[to * N]) >>> 0;
+          const n1 = hmove(h1s[p], a, z, to, t, N), n2 = hmove(h2s[p], zb, z, to, t, N);
           const kk = key(n1, n2);
           if (layerSeen.has(kk)) continue;
           let old = false;
@@ -256,11 +276,12 @@ export class Solver {
       // endings: a child within K moves of solved gives a complete solution
       for (let i = 0; i < m; i++) {
         const d = this.endings.get(kkey[i]);
-        // a table hit can be a hash collision: accept it only if the position's Manhattan distance allows it
-        if (d !== undefined && g + 1 + d < bestLen && manhattan(kc.subarray(i * N, (i + 1) * N), n) <= d) {
-          bestLen = g + 1 + d;
-          best = { depth: g + 1, par: kpar[i], mv: kmv[i], c: kc.slice(i * N, (i + 1) * N), z: kz[i], h1: k1[i], h2: k2[i] };
-        }
+        if (d === undefined || g + 1 + d >= bestLen) continue;
+        const c = kc.slice(i * N, (i + 1) * N);
+        const tail = this.verifiedTail(c, kz[i], k1[i], k2[i]);   // a hash collision gives no valid tail
+        if (tail === null) continue;
+        bestLen = g + 1 + tail.length;
+        best = { depth: g + 1, par: kpar[i], mv: kmv[i], tail };
       }
       // score (network excess + Manhattan) and keep the best W, ties by key
       // network calls of at most `chunk` positions, the layer split evenly between them (3000 positions with
@@ -274,6 +295,7 @@ export class Solver {
         const tn = performance.now();
         const ex = await this.score(x.subarray(0, cnt * N_FEATURES * N), cnt, n);
         netMs += performance.now() - tn;
+        if (signal?.aborted) throw new DOMException("aborted", "AbortError");
         for (let j = 0; j < cnt; j++) s[i + j] = md[j] + ex[j];
       }
       scored += m;
@@ -299,10 +321,9 @@ export class Solver {
     }
     this.lastStats = { layers: layers.length, scored, fullLayers, fullScored, netSeconds: netMs / 1000, seconds: (Date.now() - t0) / 1000 };
     if (!best) return null;
-    const tail = this.finish(best.c, best.z, best.h1, best.h2);
-    if (tail === null) return null;
+    const tail = best.tail;
     let prefix = "";
-    if (best.depth > 0) {
+    {
       const rev = [LET[best.mv]];
       let i = best.par;
       for (let L = best.depth - 2; L >= 0; L--) { rev.push(LET[layers[L].mv[i]]); i = layers[L].par[i]; }

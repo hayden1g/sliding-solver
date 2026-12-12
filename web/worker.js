@@ -2,7 +2,7 @@
 // and runs the beam search, so the page stays responsive. Messages in: {type:"init"} | {type:"bench", n, Ws} |
 // {type:"solve", n, board, W} | {type:"cancel"}. Messages out: {type:"ready", backend, adapter} |
 // {type:"bench", n, layerMs: {W: ms}, ...} | {type:"progress", ...} | {type:"done", result} |
-// {type:"error", message}.
+// {type:"cancelled", for} | {type:"error", for, message} (for = the request type that failed).
 import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.all.min.mjs";
 import { Solver, features, N_FEATURES } from "./solver.mjs";
 
@@ -68,7 +68,7 @@ async function score(x, count, n) {
 }
 
 function randomCells(cnt, n) {
-  const N = n * n, cells = new Uint8Array(cnt * N);
+  const N = n * n, cells = new (N <= 256 ? Uint8Array : Uint16Array)(cnt * N);
   for (let p = 0; p < cnt; p++) {
     const perm = [...Array(N).keys()];
     for (let i = N - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]]; }
@@ -110,7 +110,9 @@ async function bench(n, Ws) {
     s.score = async (_x, cnt) => { const r = new Float32Array(cnt); for (let i = 0; i < cnt; i++) r[i] = 40 * Math.random(); return r; };
     try { await s.solve(board, { W: 1000, cap: 40 }); } finally { s.score = real; }
     const st = s.lastStats;
-    base[n] = { jsPerPosMs: 1000 * (st.seconds - st.netSeconds) / st.scored, perLayer: st.fullScored / (st.fullLayers * 1000) };
+    // small boards can be solved before the beam ever fills: fall back to typical values (8x8-10x10: 2.5-2.7, ~3-4 us)
+    base[n] = { jsPerPosMs: st.scored ? 1000 * (st.seconds - st.netSeconds) / st.scored : 0.004,
+                perLayer: st.fullLayers ? st.fullScored / (st.fullLayers * 1000) : 2.7 };
     if (ep !== "webgpu") {
       const t1 = await time(16), t2 = await time(64), c = (t2 - t1) / 48;
       base[n].cpu = { overheadMs: Math.max(0, t1 - 16 * c), perPosMs: c };
@@ -128,9 +130,12 @@ async function bench(n, Ws) {
 }
 
 // Messages are handled one at a time (a bench must not run network calls in the middle of a solve), except cancel.
-let queue = Promise.resolve();
+// cancel stops the running solve and every solve already queued: each solve remembers the cancel count when it
+// arrived, and one whose count is out of date reports "cancelled" instead of starting or reporting a result.
+let queue = Promise.resolve(), cancels = 0;
 self.onmessage = ({ data }) => {
-  if (data.type === "cancel") { abort?.abort(); return; }
+  if (data.type === "cancel") { cancels++; abort?.abort(); return; }
+  if (data.type === "solve") data.cancels = cancels;
   queue = queue.then(() => handle(data));
 };
 async function handle(data) {
@@ -142,6 +147,7 @@ async function handle(data) {
       self.postMessage({ type: "bench", ...(await bench(data.n, data.Ws)) });
     } else if (data.type === "solve") {
       const { n, board, W } = data;
+      if (data.cancels !== cancels) { self.postMessage({ type: "cancelled", for: "solve" }); return; }
       solvers[n] ??= new Solver(n, score, { chunk: maxBatch(n) });
       abort = new AbortController();
       let lastPost = 0;
@@ -152,10 +158,14 @@ async function handle(data) {
       callLog = {};
       let result = await solvers[n].solve(board, { W, onProgress, signal: abort.signal });
       let usedW = W;
-      if (!result) { usedW = 4 * W; result = await solvers[n].solve(board, { W: usedW, onProgress, signal: abort.signal }); }
-      self.postMessage({ type: "done", result, W: usedW, calls: callLog });
+      if (!result && !abort.signal.aborted) {
+        usedW = 4 * W; result = await solvers[n].solve(board, { W: usedW, onProgress, signal: abort.signal });
+      }
+      if (abort.signal.aborted || data.cancels !== cancels) { self.postMessage({ type: "cancelled", for: "solve" }); return; }
+      self.postMessage({ type: "done", result, W: usedW, requestedW: W, calls: callLog });
     }
   } catch (e) {
-    self.postMessage({ type: e.name === "AbortError" ? "cancelled" : "error", message: String(e.message || e) });
+    // "for" tells the page which request failed: a failed bench must not end a solve that is still queued
+    self.postMessage({ type: e.name === "AbortError" ? "cancelled" : "error", for: data.type, n: data.n, message: String(e.message || e) });
   }
 }

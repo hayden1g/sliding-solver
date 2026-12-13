@@ -110,7 +110,7 @@ def main():
     args = ap.parse_args()
     pilot = args.stage == "pilot"
     name = PILOT if pilot else "v19"
-    deadline = time.monotonic() + (85 if pilot else 505) * 60
+    deadline = time.monotonic() + (120 if pilot else 600) * 60
     dest = ROOT / args.stage
     dest.mkdir(parents=True, exist_ok=True)
     marker = ROOT / "pilot" / "pass.json"

@@ -1905,3 +1905,142 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    - Not tried (next, if wanted): the per-call cap is still floor(2^17 / n^2 / 128) x 128 positions, set in item 16 from 64-channel
      activations (32 MiB at 2^17 cells); with 32 channels the same tensor size is reached at 2^18 cells, so calls of up to 3072
      positions at 9x9 may avoid the cliff and cut per-call overhead. Needs a `bench.html` cliff scan with v16s first.
+19. v17: outcome sets (Dec 12 2026; one seed each; dev boards only: the DCA test split, Korf-50 and report_10x10 stay untouched; code at
+   5ab6fd1 "layers.py: rollout outcomes and rollout-check"; files `train/data/roc32_8x8.npz`, `roc128_8x8.npz`, `out_*.npz`, `dev30_*`,
+   `train/data/v17/` (logs, reports), `train/models/v17*`, `v16s_eval_v17a.log`; runners `train/data/v17_check.sh`, `v17_out.sh`,
+   `v17_train.sh`, `v17_all.sh`, `dev30_run.sh`, reports `v17_train_report.py`, `dev30_report.py`, `v17_replay.py`, local).
+   Idea: for positions that one beam layer kept, run a narrow beam from each to the goal and use the solution length (a replayed
+   upper bound) as the label; positions of a record share board and depth, so outcomes compare directly, also for lines the beam dropped.
+   CPU pilot (Claude's sandbox, v12b, 6x6, 5 records x 24 positions from v12b's W=100 beam; not a GPU result): outcomes at W=16 and W=64
+   correlate 0.76 within a record and differ by sd 3.9-4.9 moves (max - min 15-19) between positions of one layer; the net's score
+   correlates only 0.13 with the outcome and orders 52-55% of pairs that differ by >= 4 / 8 / 12 moves the outcome's way; W=64 sides with
+   the W=16 outcome on 89 / 93 / 98% of those pairs (90 / 93 / 100% where the net disagrees); lifetimes agree with outcomes on 57-58%.
+   Main W=100 beam on those 5 boards: 159, 184, 194, 181, 181 moves; depth + best / mean W=64 outcome among the 24 sampled positions:
+   151, 186, 192, 181, 181 / 159.6, 191.9, 199.4, 187.8, 184.4.
+   Code (5ab6fd1; all seven test files passed first, "all passed" each; test_layers.py part 10: 36/45 rollouts solved at W=12): `layers.py
+   rollout IN OUT --model --W --records --sub --seed` writes a layer-set file with t = solution length (unsolved within 3 x MD + 50: the
+   cap), keeping the source labels as t0 / life; `rollout-check` compares the net and referees against the outcome order. No code bug found
+   during the runs; no code or settings changed.
+   Step 1, 8x8 go/no-go (v16s rollouts, 300 records x 32 of `lay3_8x8.npz`, 221 boards, seed 0):
+   W=32: 9,600 / 9,600 solved; outcome mean 221.2 moves, spread within a record sd 9.00, max - min 40.9; 47 ms per rollout, 7.6 min.
+   W=128: 9,600 / 9,600 solved; outcome mean 214.4 moves, sd 6.04, max - min 25.7; 108 ms per rollout, 17.2 min.
+   `rollout-check roc32_8x8.npz --model v16s --other roc128_8x8.npz`: unsolved 0; outcome sd within a record 9.15 moves; mean correlation
+   within a record: outcome vs net 0.146, outcome vs teacher (Daanbe) 0.297, net vs teacher 0.242, outcome vs rollout W=128 0.530, net vs
+   rollout W=128 0.180.
+   | D | pairs | net with outcome |
+   |---|---|---|
+   | 4 | 110,319 | 0.5543 |
+   | 8 | 73,042 | 0.5502 |
+   | 12 | 47,265 | 0.5451 |
+
+   | referee | D | pairs | ref with outcome | ref with net | net against outcome | ref with outcome there |
+   |---|---|---|---|---|---|---|
+   | teacher (Daanbe) | 4 | 110,319 | 0.6217 | 0.5935 | 49,166 | 0.5317 |
+   | teacher (Daanbe) | 8 | 73,042 | 0.6258 | 0.5874 | 32,855 | 0.5426 |
+   | teacher (Daanbe) | 12 | 47,265 | 0.6273 | 0.5809 | 21,500 | 0.5510 |
+   | rollout W=128 | 4 | 102,030 | 0.7556 | 0.5647 | 45,069 | 0.7161 |
+   | rollout W=128 | 8 | 67,991 | 0.7659 | 0.5563 | 30,365 | 0.7347 |
+   | rollout W=128 | 12 | 44,184 | 0.7719 | 0.5482 | 19,960 | 0.7476 |
+   GO (rule: W=128 referee at D = 8, ref with outcome >= 0.75 and ref with outcome there >= 0.65: 0.7659 and 0.7347).
+   Step 2, outcome sets (v16s rollouts, W=32, --sub 32, seed 0, from the v14b-beam layer files). Pilot of 20 records each: 38 / 42 / 55 / 70
+   / 111 / 134 ms per rollout (5x5 ... 10x10) projected the targets (1500 each, 2000 at 8x8) to 6.31 h, so all six were scaled by 3 / 6.31:
+   713 records each, 950 at 8x8. The pilot overstated the per-rollout cost (small batches; 8x8 at scale: 47 ms): the six took 128 min.
+   | File (source) | records x 32 (boards) | solved | outcome mean | sd within a record | max - min | ms per rollout | gap |
+   |---|---|---|---|---|---|---|---|
+   | out_5x5 (life_5x5) | 713 (520) | 22,816 / 22,816 | 58.8 | 2.88 | 12.0 | 26 | 3 |
+   | out_6x6 (life_6x6) | 713 (491) | 22,816 / 22,816 | 96.8 | 4.03 | 17.4 | 29 | 4 |
+   | out_7x7 (life_7x7) | 713 (416) | 22,816 / 22,816 | 159.0 | 6.22 | 27.9 | 37 | 6 |
+   | out_8x8 (life_8x8) | 950 (363) | 30,400 / 30,400 | 236.1 | 8.60 | 39.6 | 47 | 9 |
+   | out_9x9 (life2_9x9) | 713 (328) | 22,810 / 22,816 | 340.5 | 14.11 | 64.9 | 74 | 14 |
+   | out_10x10 (life2_10x10) | 713 (340) | 22,741 / 22,816 | 467.1 | 27.56 | 137.7 | 108 | 28 |
+   Training split (logged): 644 / 658 / 649 / 869 / 636 / 653 training records, 69 / 55 / 64 / 81 / 77 / 60 held out.
+   Step 3, training, 30k steps, seed 0: the exact v16s command (`v16_train.sh v16s`) plus `out_NxN.npz@WEIGHT@GAP` for N = 5..10; v17a
+   WEIGHT 0.25, v17b 1.0. Checkpoint args differ from v16s's only in --layers (and out). v17a 155.1 min, v17b 154.4 (v16s 119.9).
+   teacher_loss first -> last window: v16s 0.416 -> 0.229, v17a 0.459 -> 0.304, v17b 0.533 -> 0.432. layers_loss_*:
+   | File | v16s | v17a | v17b |
+   |---|---|---|---|
+   | lay_8x8 | 0.321 -> 0.053 | 0.348 -> 0.100 | 0.395 -> 0.174 |
+   | life_5x5 / life_6x6 | 0.662 -> 0.300 / 0.691 -> 0.304 | 0.646 -> 0.447 / 0.674 -> 0.478 | 0.662 -> 0.697 / 0.688 -> 0.715 |
+   | life_7x7 / life_8x8 | 0.673 -> 0.306 / 0.761 -> 0.348 | 0.652 -> 0.475 / 0.724 -> 0.542 | 0.673 -> 0.698 / 0.732 -> 0.782 |
+   | life_9x9 / life_10x10 | 0.774 -> 0.340 / 0.772 -> 0.330 | 0.728 -> 0.542 / 0.727 -> 0.524 | 0.743 -> 0.789 / 0.751 -> 0.776 |
+   | out_5x5 / out_6x6 | | 0.773 -> 0.193 / 0.785 -> 0.171 | 0.727 -> 0.080 / 0.734 -> 0.080 |
+   | out_7x7 / out_8x8 | | 0.786 -> 0.169 / 0.826 -> 0.212 | 0.729 -> 0.076 / 0.771 -> 0.097 |
+   | out_9x9 / out_10x10 | | 0.817 -> 0.135 / 0.811 -> 0.095 | 0.755 -> 0.059 / 0.740 -> 0.041 |
+   End of training, grand_pairs / child_pairs / child_top1 against each size's teacher (logged last evals; v16s's `--eval-only` with
+   v17a's arguments reproduces its logged eval exactly on every shared metric):
+   | File (teacher) | v16s | v17a | v17b |
+   |---|---|---|---|
+   | exact 4x4 | 0.918 / 0.936 / 0.896 | 0.895 / 0.916 / 0.866 | 0.865 / 0.874 / 0.795 |
+   | dca_5x5 | 0.885 / 0.919 / 0.926 | 0.857 / 0.893 / 0.875 | 0.783 / 0.795 / 0.713 |
+   | dca_6x6 | 0.915 / 0.930 / 0.918 | 0.877 / 0.895 / 0.863 | 0.804 / 0.811 / 0.747 |
+   | dca_7x7 | 0.898 / 0.896 / 0.883 | 0.849 / 0.860 / 0.839 | 0.784 / 0.779 / 0.694 |
+   | op2_6x6 | 0.907 / 0.921 / 0.917 | 0.872 / 0.884 / 0.852 | 0.793 / 0.806 / 0.734 |
+   | op2_7x7 | 0.876 / 0.896 / 0.870 | 0.831 / 0.855 / 0.825 | 0.764 / 0.779 / 0.700 |
+   | op3_6x6 | 0.910 / 0.924 / 0.912 | 0.868 / 0.883 / 0.855 | 0.801 / 0.811 / 0.746 |
+   | op3_7x7 | 0.874 / 0.892 / 0.880 | 0.827 / 0.852 / 0.828 | 0.766 / 0.783 / 0.705 |
+   | dca_8x8 (Daanbe) | 0.927 / 0.935 / 0.923 | 0.880 / 0.888 / 0.856 | 0.819 / 0.805 / 0.708 |
+   | op_8x8 (Daanbe) | 0.928 / 0.892 / 0.839 | 0.865 / 0.842 / 0.763 | 0.791 / 0.743 / 0.615 |
+   | op2_8x8 (Daanbe) | 0.913 / 0.919 / 0.913 | 0.865 / 0.874 / 0.834 | 0.792 / 0.803 / 0.716 |
+   | 10x10 (v9/v3 6-net ensemble) | 0.825 / 0.825 / 0.684 | 0.787 / 0.793 / 0.655 | 0.731 / 0.725 / 0.544 |
+   Layer files, layer_pairs held-out / on training records (layer_top held-out); v16s = `--eval-only` with v17a's arguments (it never saw
+   the out_* files); out_* at their own gaps, the others at 2:
+   | File | v16s | v17a | v17b |
+   |---|---|---|---|
+   | lay_8x8 | 0.974 / 0.977 (0.641) | 0.945 / 0.955 (0.600) | 0.904 / 0.919 (0.544) |
+   | life_5x5 | 0.864 / 0.877 (0.620) | 0.782 / 0.800 (0.519) | 0.674 / 0.693 (0.407) |
+   | life_6x6 | 0.863 / 0.871 (0.595) | 0.759 / 0.782 (0.479) | 0.660 / 0.674 (0.376) |
+   | life_7x7 | 0.855 / 0.873 (0.556) | 0.757 / 0.787 (0.454) | 0.656 / 0.687 (0.360) |
+   | life_8x8 | 0.812 / 0.847 (0.528) | 0.701 / 0.743 (0.413) | 0.607 / 0.648 (0.330) |
+   | life_9x9 | 0.820 / 0.849 (0.521) | 0.701 / 0.751 (0.406) | 0.610 / 0.652 (0.330) |
+   | life_10x10 | 0.831 / 0.855 (0.519) | 0.719 / 0.761 (0.411) | 0.622 / 0.668 (0.329) |
+   | out_5x5 | 0.709 / 0.728 (0.455) | 0.655 / 0.940 (0.399) | 0.585 / 0.993 (0.333) |
+   | out_6x6 | 0.689 / 0.654 (0.425) | 0.637 / 0.955 (0.420) | 0.594 / 0.994 (0.352) |
+   | out_7x7 | 0.583 / 0.614 (0.393) | 0.532 / 0.953 (0.332) | 0.518 / 0.993 (0.287) |
+   | out_8x8 | 0.556 / 0.563 (0.290) | 0.521 / 0.936 (0.293) | 0.512 / 0.987 (0.287) |
+   | out_9x9 | 0.516 / 0.531 (0.318) | 0.513 / 0.972 (0.300) | 0.506 / 0.996 (0.269) |
+   | out_10x10 | 0.514 / 0.525 (0.317) | 0.512 / 0.985 (0.294) | 0.494 / 0.997 (0.256) |
+   Over training (held-out / train), v17a out_5x5: 0.607 / 0.628 at 2k, 0.641 / 0.832 at 8k, 0.655 / 0.940 at 30k; out_8x8: 0.520 / 0.588,
+   0.528 / 0.795, 0.521 / 0.936; out_10x10: 0.501 / 0.664, 0.498 / 0.896, 0.512 / 0.985. Held-out outcome agreement never reaches v16s's
+   at any size or checkpoint (v17b likewise; its training records reach 0.987-0.997).
+   Step 4, search, `--amp --blend 0`, default retry; v16s = dev29, Daanbe = dev25. v17a: all boards solved, 0 retried. v17b failed boards
+   at 10x10 (W=1000: 8/10 and 11/20, 22 retried; W=2500: 9/10 and 17/20, 15 retried; 9x9 W=1000: 30/30, 5 retried); its moves/MD and
+   comparisons are over solved boards only, so they understate its loss. All solutions replayed (`dev30_report.py` via compare.py, 42 files
+   with v16s and Daanbe: 0 invalid; the 26 new files again by separate code in `v17_replay.py`: 645 valid, and the 15 "bad" are exactly
+   v17b's 15 empty (unsolved) rows). moves/MD (s/board):
+   | Run | dev_5x5 (30) | dev_6x6 (30) | dev_7x7 (30) | dev_8x8 (20) | dev2_8x8 (40) | 8x8 combined (60) | dev_9x9 (30) | dev_10x10 (10) | dev2_10x10 (20) | 10x10 combined (30) |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | v16s W=1000 | 1.3301 (0.41) | 1.3216 (0.57) | 1.3178 (0.99) | 1.3272 (1.97) | 1.3171 (1.54) | 1.3204 (1.68) | 1.3169 (3.16) | 1.3244 (5.81) | 1.3223 (5.22) | 1.3230 (5.42) |
+   | v17a W=1000 | 1.3420 (0.44) | 1.3367 (0.61) | 1.3429 (1.04) | 1.3597 (2.08) | 1.3471 (1.61) | 1.3513 (1.77) | 1.3563 (3.34) | 1.3739 (6.18) | 1.3699 (5.48) | 1.3713 (5.71) |
+   | v17b W=1000 | 1.3726 (0.44) | 1.4109 (0.63) | 1.4499 (1.10) | 1.5334 (2.49) | 1.5476 (1.93) | 1.5429 (2.12) | 1.5526 (7.04) | 1.7695 (32.89), 8/10 | 1.6272 (36.19), 11/20 | 1.6874 (35.09), 19/30 |
+   | v16s W=2500 |  |  |  | 1.3089 (3.77) | 1.3038 (3.34) | 1.3055 (3.48) |  | 1.3148 (12.58) | 1.3130 (10.87) | 1.3136 (11.44) |
+   | v17a W=2500 |  |  |  | 1.3390 (3.91) | 1.3334 (3.45) | 1.3353 (3.60) |  | 1.3549 (13.06) | 1.3562 (11.28) | 1.3558 (11.87) |
+   | v17b W=2500 |  |  |  | 1.4739 (4.29) | 1.4469 (3.72) | 1.4559 (3.91) |  | 1.6075 (54.22), 9/10 | 1.5863 (52.47), 17/20 | 1.5937 (53.05), 26/30 |
+   | v16s W=9000 |  |  |  | 1.2983 (11.75) | 1.2922 (11.47) | 1.2943 (11.56) |  |  |  |  |
+   | v17a W=9000 |  |  |  | 1.3211 (12.05) | 1.3140 (11.74) | 1.3164 (11.84) |  |  |  |  |
+   | Daanbe W=1000 |  |  |  | 1.3001 (14.73) | 1.2938 (12.88) | 1.2959 (13.50) |  |  |  |  |
+   Shorter / equal / longer (change in summed moves; boards both solved):
+   | Comparison | dev_5x5 | dev_6x6 | dev_7x7 | dev_8x8 | dev2_8x8 | 8x8 combined | dev_9x9 | dev_10x10 | dev2_10x10 | 10x10 combined | 8x8-10x10 (120) | 5x5-8x8 (150) |
+   |---|---|---|---|---|---|---|---|---|---|---|---|---|
+   | v17a vs v16s, W=1000 | 0 / 19 / 11 (+0.90%) | 3 / 7 / 20 (+1.14%) | 3 / 1 / 26 (+1.90%) | 2 / 1 / 17 (+2.45%) | 3 / 2 / 35 (+2.28%) | 5 / 3 / 52 (+2.34%) | 0 / 0 / 30 (+2.99%) | 1 / 0 / 9 (+3.74%) | 0 / 0 / 20 (+3.60%) | 1 / 0 / 29 (+3.65%) | 6 / 3 / 111 (+2.99%) | 11 / 30 / 109 (+2.00%) |
+   | v17b vs v16s, W=1000 | 0 / 4 / 26 (+3.20%) | 0 / 0 / 30 (+6.76%) | 0 / 0 / 30 (+10.02%) | 0 / 0 / 20 (+15.54%) | 0 / 0 / 40 (+17.50%) | 0 / 0 / 60 (+16.84%) | 0 / 0 / 30 (+17.90%) | 0 / 0 / 8 (+33.75%) | 0 / 0 / 11 (+22.13%) | 0 / 0 / 19 (+27.02%) | 0 / 0 / 109 (+19.87%) | 0 / 4 / 146 (+13.23%) |
+   | v17a vs v17b, W=1000 | 20 / 10 / 0 (-2.23%) | 27 / 3 / 0 (-5.26%) | 28 / 2 / 0 (-7.38%) | 20 / 0 / 0 (-11.33%) | 40 / 0 / 0 (-12.96%) | 60 / 0 / 0 (-12.42%) | 30 / 0 / 0 (-12.65%) | 8 / 0 / 0 (-22.40%) | 11 / 0 / 0 (-15.29%) | 19 / 0 / 0 (-18.44%) | 109 / 0 / 0 (-14.18%) | 135 / 15 / 0 (-9.92%) |
+   | v17a vs v16s, W=2500 |  |  |  | 0 / 1 / 19 (+2.30%) | 2 / 2 / 36 (+2.27%) | 2 / 3 / 55 (+2.28%) |  | 1 / 0 / 9 (+3.05%) | 0 / 0 / 20 (+3.30%) | 1 / 0 / 29 (+3.22%) |  |  |
+   | v17b vs v16s, W=2500 |  |  |  | 0 / 0 / 20 (+12.60%) | 0 / 0 / 40 (+10.97%) | 0 / 0 / 60 (+11.52%) |  | 0 / 0 / 9 (+22.73%) | 0 / 0 / 17 (+20.69%) | 0 / 0 / 26 (+21.40%) |  |  |
+   | v17a vs v16s, W=9000 |  |  |  | 0 / 2 / 18 (+1.75%) | 4 / 1 / 35 (+1.69%) | 4 / 3 / 53 (+1.71%) |  |  |  |  |  |  |
+   | v17a W=9000 vs Daanbe W=1000 |  |  |  | 2 / 1 / 17 (+1.61%) | 7 / 4 / 29 (+1.57%) | 9 / 5 / 46 (+1.58%) |  |  |  |  |  |  |
+   | v16s W=9000 vs Daanbe W=1000 (item 17) |  |  |  | 9 / 2 / 9 (-0.14%) | 19 / 6 / 15 (-0.12%) | 28 / 8 / 24 (-0.13%) |  |  |  |  |  |  |
+   Over all 210 boards at W=1000: v17a vs v16s 12 / 30 / 168 (+2.69%; +11.19 moves/board, paired SE 0.91). W=9000 was run for v17a, the arm
+   shorter on 8x8-10x10 combined at W=1000 (v17a vs v17b 109 / 0 / 0).
+   Takeaway: outcome sets as built here hurt at every size, far beyond the noise (about 0.5%): v17a +2.3% / +3.0% / +3.7% at 8x8 / 9x9 /
+   10x10 (W=1000), +1.7% at 8x8 W=9000; v17b +17% to +27% with 11 of 30 10x10 boards unsolved at W=1000. The check said outcomes carry
+   information the net lacks (W=128 sides with the W=32 outcome on 73% of the pairs where v16s disagrees, D = 8), but training did not
+   transfer it: the ~650 training records per file are memorised (train agreement 0.94-0.997) while held-out outcome agreement falls below
+   the untrained v16s's (8x8: 0.556 -> 0.521 / 0.512; 10x10: 0.514 -> 0.512 / 0.494), and agreement with every teacher and every other layer
+   file drops with the outcome weight (v17b's life losses end above where they start). As with v11, v13's lay2 and v16a's lay3, small
+   fine-grained files are memorised. Here the files are also tiny: under --layers-each every file is drawn with probability 0.5 per step,
+   1024 / 32 = 32 records a draw, so ~480k record draws per file over 30k steps = ~740 passes over each of ~650 outcome records, and since
+   an outcome record holds exactly 32 positions, --layers-sub 32 shows the same 32 every time (the life files: a random 32 of 128 positions,
+   12k-43k records): the pattern that was memorised before (v11, v13's lay2: fine-grained, no random subsets). Not separated: the label noise of W=32
+   outcomes (W=128 agrees on only 77% of pairs >= 8 moves apart) vs the file size vs the fixed 32 positions. If outcomes are tried again:
+   many more records per file (or rollouts of all 128 positions, sampled 32 at a time), not more weight. One seed each; dev boards only;
+   nothing here was used for selection.

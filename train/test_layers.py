@@ -13,6 +13,9 @@
 9. --layers FILE.npz@weight@gap: a file's own gap
 10. rollout: the stored outcomes equal a direct beam from each position (unsolved = the cap), the source's labels are
     carried over, the same seed picks the same positions; rollout-check; training on an outcome file
+11. build --life --narrow: each record is half from the best NARROW of the wide beam's layer (rank = score order),
+    up to a quarter violations (below the cutoff, long-lived), the rest from below the cutoff, with the ranks and
+    lifetimes of that very layer; without --narrow the file is unchanged; rollout carries rank / stratum; viol-check
 """
 import json
 import os
@@ -386,4 +389,87 @@ r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps"
 assert r.returncode == 0, r.stderr[-3000:]
 assert json.load(open(o.replace(".pt", "_log.json")))[-1]["layers_loss_ro1"] > 0
 print(f"10. rollout ({int(a1['solved'].sum())}/45 solved at W=12), rollout-check, training on an outcome file: ok")
+
+# 11 --------------------------------------------------------------------------------------------------------------
+# build --narrow: records of a wide beam's layer stratified against a narrower beam's cutoff
+nw = os.path.join(tmp, "nw.npz")
+cmd = base[:]; cmd[4] = nw
+r = subprocess.run(cmd + ["--teacher", "life", "--narrow", "10", "--long", "3"], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+assert "against a narrow cutoff of 10" in r.stdout and "lifetimes (cap 6)" in r.stdout
+zn = np.load(nw)
+Cn, rk, km, lfn = zn["cells"], zn["rank"], zn["stratum"], zn["life"]
+Rn = len(Cn)
+assert Rn > 20 and Cn.shape == (Rn, 8, N) and rk.shape == km.shape == lfn.shape == (Rn, 8)
+assert int(zn["narrow"]) == 10 and int(zn["long"]) == 3 and np.allclose(zn["t"], -lfn / 4.0)
+assert ((km == 0).sum(1) == 4).all() and ((km == 1).sum(1) <= 2).all() and (km == 1).sum() > 10
+assert (rk[km == 0] < 10).all() and (rk[km > 0] >= 10).all() and (lfn[km == 1] >= 3).all()
+assert all(len(set(x)) == 8 for x in rk.tolist())
+# the same beam run directly: the record's positions are the layer's positions at those ranks, with their lifetimes,
+# and rank order is the beam's score order
+Sn = bg.Searcher(n, "cpu", [ly.load_spec(stu, n, "cpu")], "net", 4)
+Sn.record_top, Sn.record_every, Sn.keep_links = 40, 3, True
+bln = [list(map(int, b)) for b in boards]
+Sn.solve_batch(bln, 40, [3 * bg.manhattan(b, n) + 50 for b in bln])
+lifen = ly.lifetimes(Sn.links, 6)
+lastn = {}
+for d_, (_, _, b_) in enumerate(Sn.links):
+    for x in set(b_.tolist()):
+        lastn[x] = d_
+full = 0
+for i in range(Rn):
+    ids, lay = Sn.tops[zn["depth"][i] - 1]
+    rows = (ids == int(zn["board"][i])).nonzero(as_tuple=True)[0]
+    assert (lay[rows][torch.from_numpy(rk[i]).long()].numpy() == Cn[i]).all()
+    assert (lifen[zn["depth"][i] - 1][rows][torch.from_numpy(rk[i]).long()].numpy() == lfn[i]).all()
+    sc = Sn.score(lay[rows])
+    assert (sc[1:] >= sc[:-1]).all(), "a layer is not stored best score first"
+    assert zn["depth"][i] - 1 + 3 <= lastn[int(zn["board"][i])]       # not within --long of the board's last layer
+    lv = lifen[zn["depth"][i] - 1][rows].numpy()
+    nv = int((lv[10:] >= 3).sum())                   # every violation of the layer is taken while there is room for it
+    assert (km[i] == 1).sum() == min(2, nv)
+    full += nv >= 2
+assert 0 < full, "no layer with enough violations: the test means nothing"
+# without --narrow nothing changed: the uniform lifetime file of part 7 is rebuilt bit for bit
+again = os.path.join(tmp, "life_again.npz")
+cmd = base[:]; cmd[4] = again
+r = subprocess.run(cmd + ["--teacher", "life"], capture_output=True, text=True)
+assert r.returncode == 0 and "narrow cutoff" not in r.stdout
+za = np.load(again)
+assert (za["cells"] == z4["cells"]).all() and (za["life"] == z4["life"]).all() and "rank" not in za
+for bad, msg in ((["--narrow", "40", "--life", "6"], "must be below"), (["--narrow", "10"], "needs --life")):
+    r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "build", bf, nw + ".x", "--model", stu, "--teacher", tea, "--W", "40",
+                        "--K", "4", "--device", "cpu"] + bad, capture_output=True, text=True)
+    assert r.returncode != 0 and msg in r.stderr, r.stderr[-500:]
+# rollout keeps each position's rank and stratum; viol-check compares the strata's real outcomes
+ron = os.path.join(tmp, "ron.npz")
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "rollout", nw, ron, "--model", stu, "--W", "12", "--records", "12",
+                    "--sub", "6", "--seed", "1", "--K", "4", "--device", "cpu"], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+zr = np.load(ron)
+assert zr["rank"].shape == zr["stratum"].shape == zr["life"].shape == (12, 6) and int(zr["narrow"]) == 10
+for i in range(12):
+    k = [j for j in range(Rn) if zn["board"][j] == zr["board"][i] and zn["depth"][j] == zr["depth"][i]]
+    assert len(k) == 1
+    at = {tuple(x): j for j, x in enumerate(Cn[k[0]].tolist())}
+    js = [at[tuple(x)] for x in zr["cells"][i].tolist()]
+    assert (zr["rank"][i] == rk[k[0]][js]).all() and (zr["stratum"][i] == km[k[0]][js]).all()
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "viol-check", ron, "--short", "1"], capture_output=True, text=True)
+assert r.returncode == 0 and "violations minus another group" in r.stdout, r.stderr[-2000:]
+import contextlib, io  # noqa: E401,E402
+with contextlib.redirect_stdout(io.StringIO()):
+    got = ly.viol_check(type("A", (), {"file": ron, "short": 1})())
+tt = np.where(zr["solved"], zr["t"], np.nan).astype(np.float64)
+vi, tp = (zr["rank"] >= 10) & (zr["life"] >= 3) & zr["solved"], (zr["rank"] < 10) & zr["solved"]
+dl = [tt[i][vi[i]].mean() - tt[i][tp[i]].mean() for i in range(12) if vi[i].any() and tp[i].any()]
+assert len(dl) >= 2 and abs(got["all", "top, all"][0] - np.mean(dl)) < 1e-4
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "viol-check", ro1], capture_output=True, text=True)
+assert r.returncode != 0 and "viol-check needs" in r.stderr
+o = os.path.join(tmp, "nwt.pt")
+r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps", "3", "--eval-every", "3", "--bs", "32",
+                    "--ch", "8", "--blocks", "1", "--device", "cpu", "--label-weight", "0", "--layers", nw + "@0.25",
+                    "--layers-share", "1", "--layers-gap", "0.5", "--layers-sub", "4", "--out", o], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+assert json.load(open(o.replace(".pt", "_log.json")))[-1]["layers_loss_nw"] > 0
+print(f"11. build --narrow ({Rn} records, {int((km == 1).sum())} violations), rollout with ranks, viol-check, training: ok")
 print("all passed")

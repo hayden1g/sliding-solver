@@ -40,8 +40,9 @@ each), following `AGENTS.md`.
   v15a 1.328 / 1.319 / 1.329 / 1.310 / 1.311 / 1.323 (5x5 ... 10x10). Its W=4000 runs exist only at 6x6-8x8 (8x8: 1.297, level
   with Daanbe's net at equal time). v14b = v12b + lifetime sets at 9x9/10x10; v15b (a second round of those) added nothing
   measurable. Run-to-run noise is up to about 0.5% at one size.
-- Dec 12: v16s (v15a at 32 channels, item 17; ~2.2x faster, shorter at equal time) is the browser net (item 18). v17 outcome
-  sets (item 19, rollout lengths as layer labels) were longer everywhere (v17a +2.3/+3.0/+3.7% at 8x8/9x9/10x10): memorised.
+- Dec 12-13: v16s (v15a at 32 channels, item 17; ~2.2x faster, shorter at equal time) is the browser net (item 18) and stays the
+  base. Rollout-outcome labels failed twice: v17 layer sets (item 19) memorised, +2.3/+3.0/+3.7% at 8x8/9x9/10x10; v18 frozen-trunk
+  head correction (item 20, Codex design) -0.05% pooled at 8-10, pilot gate not passed.
 - Recipe: ordering-only distillation (`--label-weight 0 --teacher-mode order`): DeepCubeA nets teach 4x4-7x7
   (`--teacher dca:FORK`), Daanbe's 8x8 DeepCubeA net teaches 8x8 (`--teacher-file 8=...`, weights outside the repo),
   the v9/v3 6-net ensemble teaches 10x10; plus same-layer sets (`train/layers.py`, `--layers`): `lay_8x8` (two beams,

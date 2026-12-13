@@ -2081,3 +2081,116 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    outcome agreement moves by at most +0.005 (8x8), so the outcome information that a linear recombination of v16s's existing channels can
    express is small; whether new features (design option 2, on-policy data with a short partial update) could use it is untested. v16s
    stays. One fit; dev boards only; nothing here was used for selection beyond the predeclared gate.
+21. v20: wide-beam violation sets (v19 = Astra's design, run separately) (Dec 13 2026; designed by Claude (Fable 5.2) in the claude.ai
+   chat; code and tests at b0a37b0 "layers.py: build --narrow (wide-beam violation sets), viol-check; v20_dev.py"; all nine test files
+   passed first, "all passed" each; dev boards only; files `train/data/v20/` (logs, pilot/ boards and CSVs), `train/data/wl_*`,
+   `train/models/v20a.pt`, scripts `train/data/v20_check.sh`, `v20_sets.sh`, `v20_train.sh`, `v20_train_report.py`, `v20_replay.py`, local).
+   Idea: a W=1000 beam keeps the best 1000 children by the net's score. Take a W=4000 beam's layer, best score first: its best 1000 are what
+   the narrow beam would keep from those candidates. A position ranked below 1000 that the wide beam still has a descendant of 32+ layers
+   later is a "violation": the net ranked it out, the wider search kept its line. Every layer set so far sampled only positions a beam
+   KEPT, so the net was only taught to demote what it overrates, never to promote what it underrates. Records (`layers.py build --life 64
+   --narrow 1000 --long 32`) are stratified: m // 2 from the best 1000, m // 4 violations, the rest uniform from below the cutoff; labels =
+   lifetimes as in the life_* files (t = -life / 8); layers within 32 of a board's last layer are skipped.
+   Why (computed by Claude in the chat sandbox from files staged off this PC, CPU, no GPU result):
+   a. roc32_8x8 / roc128_8x8 (the same 9,600 positions rolled out at W=32 and W=128): within a record the two outcomes share a stable part
+      of sd 5.2 moves; W=128 outcomes are 0.66 that stable part (variance), W=32 only 0.29 (so v17's labels were mostly noise at 8x8, worse
+      where rollouts are longer). By third of remaining distance (~76 / ~213 / ~355 moves): v16s's score correlates 0.46 / 0.10 / 0.02 with
+      the W=128 outcome, Daanbe's value 0.63 / 0.37 / 0.15. Within one beam's positions only: v16s 0.08, v15a 0.10, v16a 0.12, Daanbe 0.17.
+      Nobody predicts outcomes among the positions one beam kept; v15a (ch 64) is no better than v16s (ch 32).
+   b. out_6x6 / out_8x8 / out_10x10 (item 19's W=32 outcomes of life-file positions, which carry lifetimes): real outcome minus record mean
+      by lifetime 0 / 1-7 / 8-31 / 32-63 / 64: 8x8 +0.83 / +0.22 / -0.67 / -2.47 / -3.97 moves; 10x10 +0.77 / +0.26 / -0.74 / -2.60 / -4.58;
+      6x6 +0.84 / +0.33 / -0.69 / -2.34 / -3.18. Lifetimes (v14b's beam) are a real quality signal: monotone in real outcomes measured with
+      another net's rollouts.
+   c. Pilot of the idea (Claude, sandbox CPU, final code; not a GPU result): 6x6, 8 fresh random solvable boards (numpy seed 777, not from
+      any repo board file), v16s fp32, build --W 400 --narrow 100 --long 32 --life 64 --life-scale 8 --every 8 --m 32: 150 recorded layers,
+      all wider than the cutoff; per layer 400 positions, alive >= 32 layers later 26.8, of those violations 7.7 (28.6%); records with all 8
+      violations 46.0%; 8/8 solved, 150 records x 32. Rollouts W=16 (v16s) of 90 records: 2,880 / 2,880 solved. viol-check (short-lived =
+      alive <= 7): outcome - record mean: violations (528) -2.29, top short-lived (417) +0.72, top all (1,440) +0.06, top long-lived (272)
+      -2.27, below not long-lived (912) +1.23. Violations minus another group, same record: all records vs top short-lived -3.30 (s.e. 0.41,
+      84 records, share < 0 0.821), vs top all -2.65 (0.31, 0.833); first third -2.74 (0.85) / -2.18 (0.56); middle third -2.73 (0.90) /
+      -2.54 (0.79); last third -4.08 (0.45) / -3.06 (0.33). Reading: positions the narrow beam would drop but the wide beam keeps alive finish
+      2.65 moves shorter than the average position the narrow beam keeps, and as short as the long-lived positions it keeps; the low-ranked
+      positions that are not long-lived are worse (+1.23), so the lifetime, not the low rank, marks them. Small (8 boards, 6x6, narrow 100,
+      W=16 rollouts by the same net).
+   d. A k-step lookahead with v16s (width 8, k = 4-16) as a cheaper label: correlation with the W=128 outcome 0.19 (plain score) ->
+      0.15-0.20; no better. Dropped.
+   Step 1, early check at 8x8 (GO rule predeclared: build line >= 16 violations per layer, and viol-check "all" / "top, all" mean <= -1.0
+   moves with mean + 2 s.e. < 0). TRAINING boards `gen_data boards 8 300 4408000000000` -> `wl_boards_8x8.txt` (seed prefix 44, never used;
+   300 distinct, no repeats with the 18,214 boards in the 126 other .txt files in train/data (incl. subfolders), train/ext, data; gen_data
+   reproduced lay3_boards_8x8.txt first). Build of boards 0-99 (W=4000, v16s, --amp, 8.7 min): "wide beam W=4000 against a narrow cutoff of
+   1000: 5,925 recorded layers, 4,869 used (wider than the cutoff, at least 32 layers before the board's last); positions per layer 3978,
+   alive >= 32 layers later 204.9, of those ranked below the cutoff (violations) 56.1 (27.4%); records with all 32 violations: 80.4%".
+   Rollouts W=128 (v16s) of 300 records x 32 (97 boards): 9,600 / 9,600 solved, outcome mean 243.2 moves, sd within a record 6.42, 19.0 min.
+   viol-check (short-lived = alive <= 7):
+   | Group | positions | outcome - record mean |
+   |---|---|---|
+   | violations | 2,238 | -1.85 |
+   | top, short-lived | 1,672 | +1.02 |
+   | top, all | 4,819 | +0.13 |
+   | top, long-lived | 692 | -1.84 |
+   | below, not long-lived | 2,543 | +1.37 |
+   | Violations minus, same record | records | mean | s.e. | share < 0 |
+   |---|---|---|---|---|
+   | all vs top, short-lived | 296 | -2.88 | 0.26 | 0.753 |
+   | all vs top, all | 296 | -2.11 | 0.19 | 0.767 |
+   | first third vs top, short-lived | 60 | -2.53 | 0.58 | 0.733 |
+   | first third vs top, all | 60 | -1.64 | 0.47 | 0.733 |
+   | middle third vs top, short-lived | 77 | -1.76 | 0.61 | 0.623 |
+   | middle third vs top, all | 77 | -1.38 | 0.43 | 0.636 |
+   | last third vs top, short-lived | 159 | -3.56 | 0.31 | 0.824 |
+   | last third vs top, all | 159 | -2.64 | 0.21 | 0.843 |
+   GO: 56.1 >= 16 violations per layer; "all" / "top, all" -2.11 <= -1.0 and -2.11 + 2 x 0.19 = -1.73 < 0. The 6x6 pilot (c) held at 8x8
+   with W=128 rollouts: violations finish 2.1 moves shorter than the positions the narrow beam keeps, as short as its long-lived ones.
+   Step 2, sets. TRAINING boards `gen_data boards 9 300 4409000000000`, `boards 10 300 4410000000000` -> `wl_boards_9x9.txt`,
+   `wl_boards_10x10.txt` (same checks: 300 distinct each, no repeats). Timing: 8x8 5.19 s/board (step 1), 20-board builds 9x9 216 s,
+   10x10 338 s -> 32.9 s per board over the three sizes; 300 boards each (the maximum) fits 3.5 h. Builds of all 300 boards (2 h 40 min):
+   | File | records x 128 | layers recorded / used | violations per layer (share of long-lived) | records with all 32 | lifetimes >= 32 / median | wall |
+   |---|---|---|---|---|---|---|
+   | wl_8x8 | 14,625 | 17,575 / 14,625 | 55.9 of 205.1 (27.3%) | 80.2% | 30.6% / 12 | 1546 s |
+   | wl_9x9 | 21,532 | 25,100 / 21,532 | 52.3 of 193.8 (27.0%) | 76.7% | 30.0% / 11 | 3095 s |
+   | wl_10x10 | 30,664 | 34,900 / 30,664 | 46.2 of 171.0 (27.0%) | 67.4% | 28.3% / 10 | 4967 s |
+   All 300 boards solved at each size; positions per layer 3981 / 3990 / 3994.
+   Step 3, v20a = the exact v16s command (`v16_train.sh v16s`) with only `wl_8x8.npz@0.25 wl_9x9.npz@0.25 wl_10x10.npz@0.25` appended to
+   --layers (default gap 2 = 16 layers); args differ from v16s's only in --out and --layers (checked from the checkpoints). 141.7 min (v16s
+   119.9). v16s `--eval-only` with v20a's arguments reproduces v16s's own last logged metrics exactly (no metric differs by > 1e-3).
+   Losses first -> last: teacher_loss v16s 0.4158 -> 0.2288, v20a 0.4408 -> 0.2438; layers_loss (sum) v16s 2.3315 -> 0.9995, v20a 3.5850 ->
+   1.9134; v20a wl_8x8 0.8993 -> 0.5931, wl_9x9 0.9000 -> 0.5797, wl_10x10 0.8965 -> 0.5695; life_8x8 v16s 0.7608 -> 0.3482, v20a 0.7334 ->
+   0.3650; life_10x10 0.7724 -> 0.3303 vs 0.7341 -> 0.3623; lay_8x8 0.3213 -> 0.0530 vs 0.3421 -> 0.0608.
+   Layer files, layer_pairs held-out / train (layer_top):
+   | File | v16s (eval-only, v20a args) | v20a |
+   |---|---|---|
+   | wl_8x8 | 0.490 / 0.492 (0.217) | 0.657 / 0.706 (0.375) |
+   | wl_9x9 | 0.489 / 0.486 (0.215) | 0.659 / 0.715 (0.378) |
+   | wl_10x10 | 0.478 / 0.482 (0.212) | 0.683 / 0.719 (0.409) |
+   | lay_8x8 | 0.974 / 0.977 (0.641) | 0.972 / 0.974 (0.632) |
+   | life_5x5 | 0.864 / 0.877 (0.620) | 0.855 / 0.865 (0.610) |
+   | life_6x6 | 0.863 / 0.871 (0.595) | 0.854 / 0.861 (0.584) |
+   | life_7x7 | 0.855 / 0.873 (0.556) | 0.849 / 0.862 (0.555) |
+   | life_8x8 | 0.812 / 0.847 (0.528) | 0.819 / 0.835 (0.523) |
+   | life_9x9 | 0.820 / 0.849 (0.521) | 0.818 / 0.837 (0.506) |
+   | life_10x10 | 0.831 / 0.855 (0.519) | 0.822 / 0.832 (0.496) |
+   v16s is below 0.5 on the wl files by construction (they are built from pairs it orders wrongly). v20a's held-out wl agreement rose
+   steadily (8x8 0.526 at 2k steps, 0.608 at 10k, 0.657 at 30k; 10x10 0.572, 0.637, 0.683) with train 0.04-0.05 above held-out: learned,
+   not memorised (14.6k-30.7k records, random 32 of 128 positions). Teacher agreement, grand / child pairs (v16s -> v20a): 4x4 0.918 /
+   0.936 -> 0.916 / 0.928; 5x5 dca 0.885 / 0.919 -> 0.883 / 0.919; 6x6 dca 0.915 / 0.930 -> 0.913 / 0.925; 7x7 dca 0.898 / 0.896 -> 0.904 /
+   0.898; 6x6 op2 0.907 / 0.921 -> 0.901 / 0.913; 7x7 op2 0.876 / 0.896 -> 0.884 / 0.896; 6x6 op3 0.910 / 0.924 -> 0.911 / 0.923; 7x7 op3
+   0.874 / 0.892 -> 0.880 / 0.897; 8x8 dca (Daanbe) 0.927 / 0.935 -> 0.923 / 0.927; 8x8 op 0.928 / 0.892 -> 0.922 / 0.895; 8x8 op2 0.913 /
+   0.919 -> 0.914 / 0.907; 10x10 (ensemble) 0.825 / 0.825 -> 0.802 / 0.802.
+   Step 4, gate (`v20_dev.py pilot --arms v20a`, = v18's pilot rule: pooled 8-10 <= -0.40%, shorter at >= 2 sizes, no size above +0.50%,
+   time <= 1.10x; boards `gen_data boards N 60 42*10^11 + N*10^9`, beam `--amp --blend 0 --W 1000 --K 12 --retry 0`; 18.0 min). Every run
+   60/60 solved and verified by the runner, and again by separate code here (`v20_replay.py`: 360 / 360 valid, means match).
+   | Run | 8x8: mean, moves/MD, median ratio, s/board | 9x9 | 10x10 |
+   |---|---|---|---|
+   | v16s | 430.07, 1.3105, 1.3105, 1.443 | 620.10, 1.3116, 1.3047, 2.887 | 864.62, 1.3274, 1.3270, 4.535 |
+   | v20a | 430.70, 1.3124, 1.3083, 1.432 | 619.17, 1.3097, 1.3107, 2.882 | 858.58, 1.3181, 1.3188, 4.509 |
+   Printed: "v20a vs v16s W=1000 8x8: +0.147%, short/equal/long 29/4/27"; "9x9: -0.151%, short/equal/long 30/2/28"; "10x10: -0.698%,
+   short/equal/long 38/4/18"; "8-10 pooled -0.331% (95% paired bootstrap -0.583 to -0.064%), time 0.995x"; "No pass. Keep v16s."
+   (pooled -0.331% misses -0.40%; the other conditions hold). The full stage did not run.
+   Elapsed: tests 4 min, step 1 28 min, timing 10 min, builds 2 h 40 min, training + eval 2 h 23 min, pilot 18 min; about 6 h 5 min in all.
+   Takeaway: the first layer-set change since v15a that points the right way: v20a is shorter pooled at 8-10 (-0.33%, the bootstrap
+   interval below zero, -0.70% at 10x10 with 38 of 60 boards shorter) at equal time, and its wl agreement generalises (held-out 0.66-0.68
+   vs 0.48-0.49) instead of being memorised, at a small cost to agreement with the teachers (largest at 10x10, 0.825 -> 0.802) and the old
+   life files. But it misses the predeclared pilot threshold, 8x8 is +0.15% and a single size moves by up to 0.5% from noise, so by the
+   rule v16s stays and nothing is claimed. Untested: one seed; weight 0.25 only; W=4000 / narrow 1000 / long 32 only; 5x5-7x7 have no wl
+   file; larger sets or a second round (violations of v20a's own beam). Dev boards only; nothing here was used for selection beyond the
+   predeclared gate.

@@ -41,8 +41,9 @@ each), following `AGENTS.md`.
   with Daanbe's net at equal time). v14b = v12b + lifetime sets at 9x9/10x10; v15b (a second round of those) added nothing
   measurable. Run-to-run noise is up to about 0.5% at one size.
 - Dec 12-13: v16s (v15a at 32 channels, item 17; ~2.2x faster, shorter at equal time) is the browser net (item 18) and stays the
-  base. Rollout-outcome labels failed twice: v17 layer sets (item 19) memorised, +2.3/+3.0/+3.7% at 8x8/9x9/10x10; v18 frozen-trunk
-  head correction (item 20, Codex design) -0.05% pooled at 8-10, pilot gate not passed. v20a (item 21: + wide-beam violation sets
+  base. Rollout-outcome labels failed three times: v17 layer sets (item 19) memorised, +2.3/+3.0/+3.7% at 8x8/9x9/10x10; v18 frozen-trunk
+  head correction (item 20, Codex design) -0.05% pooled at 8-10, pilot gate not passed; v19 last-block update on fresh v16s rollouts
+  (item 22, Codex design) barely moved the net (margins ~1% RMS), -0.01% pooled, pilot gate not passed. v20a (item 21: + wide-beam violation sets
   wl_8x8-10x10, positions a W=4000 beam ranks below 1000 yet keeps alive 32+ layers) -0.33% pooled at 8-10 (-0.70% at 10x10),
   learned not memorised, but missed the -0.40% pilot gate: v16s stays.
 - Recipe: ordering-only distillation (`--label-weight 0 --teacher-mode order`): DeepCubeA nets teach 4x4-7x7

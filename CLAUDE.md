@@ -40,7 +40,7 @@ each), following `AGENTS.md`.
   keeps alive 32+ layers). Passed the predeclared full gate on fresh dev boards: vs v16s -0.96% pooled at 8-10, W=1000 (-0.55 / -0.56 /
   -1.45% at 8x8 / 9x9 / 10x10; 7x7 -0.48%, 5x5/6x6 flat), -0.82% at W=2500, equal time; a matched control update (wl weight 0) is level
   with v16s, so the gain is the violation loss. Dev moves/MD, W=1000 (120 boards): 1.354 / 1.322 / 1.321 / 1.305 / 1.303 / 1.310
-  (5x5 ... 10x10). One seed; command `train/data/v22_train.sh v22f2` (local). web/ still runs v16s (unchanged).
+  (5x5 ... 10x10). One seed; command `train/data/v22_train.sh v22f2` (local). web/ runs v22f2 since Dec 14 (item 25).
 - Before: v16s (v15a at 32 channels, item 17; ~2.2x faster than v15a, shorter at equal time) is the browser net (item 18). v15a is
   the 64-channel predecessor (item 14). Rollout-outcome labels failed three times (items 19, 20, 22). v20a (item 21, violation sets
   trained from scratch) missed its 60-board pilot at -0.33% but gave -0.75% on item 23's 100-board pilot: 60 boards are too few.
@@ -52,8 +52,9 @@ each), following `AGENTS.md`.
   the v9/v3 6-net ensemble teaches 10x10; plus same-layer sets (`train/layers.py`, `--layers`): `lay_8x8` (two beams,
   Daanbe-labelled) and lifetime sets (labels from how long a position's line survives in our own beam).
   Exact commands: `train/data/v12_train.sh`, `v14_train.sh`, `v15_train.sh` (local).
-- Report-only numbers are in README.md: v15a (item 15, Dec 11-12 2026; at 8x8 W=4000 +0.20% vs DeepCubeA's published
-  solutions, +0.16% vs Daanbe's net at about equal time), v10 (item 7). Those boards are used up: never tune or select on them.
+- Report-only numbers are in README.md: v22f2 (item 26, Dec 14 2026; W=4000 vs DeepCubeA's published solutions +0.61 / +1.17 /
+  -0.42 / +0.17% at 5x5-8x8; vs v15a equal at 5x5/6x6/8x8, -0.80% at 7x7, -1.11% on report_10x10, at 0.4x the time), v15a
+  (item 15), v10 (item 7). Those boards are used up: never tune or select on them.
 - Lessons: width beats lookahead, symmetry views and ensembles at equal cost; the net, not the search, is the
   bottleneck; fine-grained ranking data gets memorised (v11, v13 lay2), coarse pairs with random subsets do not (v14b, v15a);
   held-out layer agreement alone does not predict search quality; select only on dev-board search.

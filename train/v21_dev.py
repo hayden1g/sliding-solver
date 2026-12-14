@@ -113,7 +113,7 @@ def main(argv=None):
     ap.add_argument("--generator", type=Path, default=Path("build/Release/gen_data.exe"))
     a = ap.parse_args(argv)
     pilot = a.stage == "pilot"
-    deadline = time.monotonic() + (90 if pilot else 510) * 60
+    deadline = time.monotonic() + (120 if pilot else 600) * 60
     dest = board_path(pilot, 8).parent
     dest.mkdir(parents=True, exist_ok=True)
     marker = board_path(True, 8).parent / "v21_pass.json"

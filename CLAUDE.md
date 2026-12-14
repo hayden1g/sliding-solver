@@ -44,6 +44,8 @@ each), following `AGENTS.md`.
 - Before: v16s (v15a at 32 channels, item 17; ~2.2x faster than v15a, shorter at equal time) is the browser net (item 18). v15a is
   the 64-channel predecessor (item 14). Rollout-outcome labels failed three times (items 19, 20, 22). v20a (item 21, violation sets
   trained from scratch) missed its 60-board pilot at -0.33% but gave -0.75% on item 23's 100-board pilot: 60 boards are too few.
+  v21 (item 24, Astra's design: a long-vs-short lifetime bonus on a v20a update) missed its pilot: level with v20a and with a plain
+  continuation (+0.04% / +0.08%), so a finer bonus on the same sets adds nothing; v20a vs v16s there -0.52%.
   Run-to-run noise is up to about 0.5% at one size.
 - Recipe: ordering-only distillation (`--label-weight 0 --teacher-mode order`): DeepCubeA nets teach 4x4-7x7
   (`--teacher dca:FORK`), Daanbe's 8x8 DeepCubeA net teaches 8x8 (`--teacher-file 8=...`, weights outside the repo),

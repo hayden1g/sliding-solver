@@ -34,18 +34,17 @@ each), following `AGENTS.md`.
   Smoke test and throughput benchmark: `python train/gpu_check.py`.
 
 
-## Current state (Dec 13 2026)
-- Best net: **v15a** (v14b + lifetime layer sets at 5x5-8x8; one seed): shorter than v12b and v14b on every dev set at
-  W=1000; vs v12b -0.2% (5x5), -0.4% (6x6), -1.2% (7x7), -1.1% (8x8), -1.0% (9x9), -1.7% (10x10). Dev moves/MD, W=1000:
-  v15a 1.328 / 1.319 / 1.329 / 1.310 / 1.311 / 1.323 (5x5 ... 10x10). Its W=4000 runs exist only at 6x6-8x8 (8x8: 1.297, level
-  with Daanbe's net at equal time). v14b = v12b + lifetime sets at 9x9/10x10; v15b (a second round of those) added nothing
-  measurable. Run-to-run noise is up to about 0.5% at one size.
-- Dec 12-13: v16s (v15a at 32 channels, item 17; ~2.2x faster, shorter at equal time) is the browser net (item 18) and stays the
-  base. Rollout-outcome labels failed three times: v17 layer sets (item 19) memorised, +2.3/+3.0/+3.7% at 8x8/9x9/10x10; v18 frozen-trunk
-  head correction (item 20, Codex design) -0.05% pooled at 8-10, pilot gate not passed; v19 last-block update on fresh v16s rollouts
-  (item 22, Codex design) barely moved the net (margins ~1% RMS), -0.01% pooled, pilot gate not passed. v20a (item 21: + wide-beam violation sets
-  wl_8x8-10x10, positions a W=4000 beam ranks below 1000 yet keeps alive 32+ layers) -0.33% pooled at 8-10 (-0.70% at 10x10),
-  learned not memorised, but missed the -0.40% pilot gate: v16s stays.
+## Current state (Dec 14 2026)
+- Best net: **v22f2** (item 23, Dec 13-14): v16s + 4,000 steps of its own recipe (`train/v22_ft.py --init v16s.pt --steps 4000
+  --lr 2e-4`) with the wide-beam violation sets `wl_8x8/9x9/10x10.npz@1` added (positions v16s's W=4000 beam ranks below 1000 yet
+  keeps alive 32+ layers). Passed the predeclared full gate on fresh dev boards: vs v16s -0.96% pooled at 8-10, W=1000 (-0.55 / -0.56 /
+  -1.45% at 8x8 / 9x9 / 10x10; 7x7 -0.48%, 5x5/6x6 flat), -0.82% at W=2500, equal time; a matched control update (wl weight 0) is level
+  with v16s, so the gain is the violation loss. Dev moves/MD, W=1000 (120 boards): 1.354 / 1.322 / 1.321 / 1.305 / 1.303 / 1.310
+  (5x5 ... 10x10). One seed; command `train/data/v22_train.sh v22f2` (local). web/ still runs v16s (unchanged).
+- Before: v16s (v15a at 32 channels, item 17; ~2.2x faster than v15a, shorter at equal time) is the browser net (item 18). v15a is
+  the 64-channel predecessor (item 14). Rollout-outcome labels failed three times (items 19, 20, 22). v20a (item 21, violation sets
+  trained from scratch) missed its 60-board pilot at -0.33% but gave -0.75% on item 23's 100-board pilot: 60 boards are too few.
+  Run-to-run noise is up to about 0.5% at one size.
 - Recipe: ordering-only distillation (`--label-weight 0 --teacher-mode order`): DeepCubeA nets teach 4x4-7x7
   (`--teacher dca:FORK`), Daanbe's 8x8 DeepCubeA net teaches 8x8 (`--teacher-file 8=...`, weights outside the repo),
   the v9/v3 6-net ensemble teaches 10x10; plus same-layer sets (`train/layers.py`, `--layers`): `lay_8x8` (two beams,

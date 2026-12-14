@@ -451,8 +451,11 @@ def main():
     ap.add_argument("--cons-frac", type=float, default=0.5, help="fraction of each upper-bound batch also used for consistency")
     ap.add_argument("--cons-offpath", type=float, default=0.5, help="probability of using a random neighbour instead of the path position")
     ap.add_argument("--ema", type=float, default=0.999, help="decay of the target network's moving average")
-    args = ap.parse_args()
+    run(ap.parse_args())
 
+
+def run(args, *, initial_state=None, report_korf=True, extra_layer_loss=None):
+    """Run a recipe from the CLI or a saved argument namespace. A warm start only restores weights."""
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
     print("device:", device, torch.cuda.get_device_name(0) if device == "cuda" else "")
@@ -519,7 +522,7 @@ def main():
 
     korf = None
     kp = os.path.join(ROOT, "data/korf50_5x5.txt")
-    if os.path.exists(kp):
+    if report_korf and os.path.exists(kp):
         n5, kc = read_boards_txt(kp)
         opt = np.array([int(r["optimal"]) for r in csv.DictReader(open(os.path.join(ROOT, "data/korf50_5x5_optimal.csv")))], dtype=np.float64)
         korf = (kc, opt, (manhattan_np(kc, 5) + linear_conflict_np(kc, 5)).astype(np.float64))
@@ -530,6 +533,8 @@ def main():
                                   args.layers_gap)))
         return
     net = ExcessNet(args.ch, args.blocks).to(device)
+    if initial_state is not None:
+        net.load_state_dict(initial_state)
     print(f"params: {sum(p.numel() for p in net.parameters()):,}")
     ema = None
     if args.cons_weight > 0:
@@ -614,6 +619,8 @@ def main():
             l1, _ = order_pairs_loss(hl, ltea, torch.ones_like(ltea, dtype=torch.bool), tau=args.teacher_tau,
                                      gap=args.layers_gap if L.gap is None else L.gap)
             loss = loss + L.w * l1
+            if extra_layer_loss is not None:
+                loss = loss + extra_layer_loss(L, hl, ltea)
             ll = l1 if ll is None else ll + l1
             lay_by[L.path] = lay_by.get(L.path, [0.0, 0]); lay_by[L.path][0] += l1.item(); lay_by[L.path][1] += 1
         opt.zero_grad(set_to_none=True)

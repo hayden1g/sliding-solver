@@ -25,7 +25,7 @@ MODELS = Path("train/models")
 LARGE = (8, 9, 10)
 
 
-def verified(path, boards, n, generator):
+def verified(path, boards, n, generator, *, board_file=None):
     """Require one replay per start. gen_data path calls sp::verify but can silently skip rows."""
     count = len(boards)
     lengths = np.full(count, -1, dtype=np.int64)
@@ -51,10 +51,11 @@ def verified(path, boards, n, generator):
         # Normalize CRLF for gen_data's simple CSV reader on non-Windows hosts.
         clean, out = Path(tmp) / "run.csv", Path(tmp) / "verify.bin"
         clean.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
-        subprocess.run([generator, "path", path.parent / f"dev_{n}.txt", clean, out], check=True)
+        subprocess.run([generator, "path", board_file or path.parent / f"dev_{n}.txt", clean, out], check=True)
         d = read_spd1(out)
         ids, idx = np.unique(d["board"], return_index=True)
-        if not np.array_equal(ids, np.arange(count)) or not np.array_equal(d["label"][idx], lengths):
+        if (not np.array_equal(ids, np.arange(count)) or not np.array_equal(d["label"][idx], lengths)
+                or not np.array_equal(d["cells"][idx], boards)):
             raise ValueError(f"{path}: C++ verification disagrees")
     md = np.array([compare.manhattan(b, n) for b in boards])
     print(f"{path.stem}: {solved}/{count} verified, mean {lengths.mean():.2f}, "
@@ -67,13 +68,13 @@ def change(ours, ref):
     return 100 * (np.sum(ours) - np.sum(ref)) / np.sum(ref)
 
 
-def pooled(runs, width, name):
+def pooled(runs, width, name, *, reference="v16s"):
     """Paired, stratified by size, with each sampled board contributing both lengths."""
     rng = np.random.default_rng(18)
     sums = np.zeros((2, 5000))
     totals = np.zeros(2)
     for n in LARGE:
-        pair = np.stack([runs[width, n, m][0] for m in (name, "v16s")])
+        pair = np.stack([runs[width, n, m][0] for m in (name, reference)])
         totals += pair.sum(1)
         picks = rng.integers(pair.shape[1], size=(5000, pair.shape[1]))
         sums += pair[:, picks].sum(2)
@@ -81,18 +82,18 @@ def pooled(runs, width, name):
     return change(*totals), interval
 
 
-def assess(runs, name, pilot):
+def assess(runs, name, pilot, *, reference="v16s"):
     good = True
     for width in ([1000] if pilot else [1000, 2500]):
         delta = {}
         for n in (LARGE if pilot or width == 2500 else range(5, 11)):
             x, _ = runs[width, n, name]
-            y, _ = runs[width, n, "v16s"]
+            y, _ = runs[width, n, reference]
             delta[n] = change(x, y)
-            print(f"{name} vs v16s W={width} {n}x{n}: {delta[n]:+.3f}%, "
+            print(f"{name} vs {reference} W={width} {n}x{n}: {delta[n]:+.3f}%, "
                   f"short/equal/long {(x < y).sum()}/{(x == y).sum()}/{(x > y).sum()}")
-        pct, ci = pooled(runs, width, name)
-        secs = [sum(runs[width, n, m][1] for n in LARGE) for m in (name, "v16s")]
+        pct, ci = pooled(runs, width, name, reference=reference)
+        secs = [sum(runs[width, n, m][1] for n in LARGE) for m in (name, reference)]
         time_ratio = secs[0] / secs[1]
         print(f"  8-10 pooled {pct:+.3f}% (95% paired bootstrap {ci[0]:+.3f} to {ci[1]:+.3f}%), "
               f"time {time_ratio:.3f}x")

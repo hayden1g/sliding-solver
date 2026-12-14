@@ -2421,3 +2421,23 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    learned it at 0.25 gives nothing beyond more steps, so the dose of the violation sets mattered and this finer long-vs-short bonus did
    not (different board sets, so the two items' percentages are not paired). The seed question (v21_zero vs v21_quarter) stays open: it
    was only to run after a pilot pass. v22f2 remains the best net; nothing here was used for selection beyond the predeclared gates.
+25. Browser solver: v22f2 (Dec 14 2026; job 010 part A; `web/` with only `model.onnx` changed: v22f2 (item 23) instead of v16s,
+   same 32-channel shape; no training or selection; no publishing). Export: `python web/export_onnx.py train/models/v22f2.pt
+   web/model_v22f2.onnx`, kept as `web/model.onnx` (614 KB, sha256 4891f93a...). Largest |ONNX - PyTorch| over 64 random boards:
+   7.6e-6 / 7.6e-6 / 1.5e-5 / 6.1e-5 / 1.2e-4 / 2.4e-4 at 3x3 / 4x4 / 5x5 / 8x8 / 10x10 / 13x13 (limit 0.01). Measured as in item 18
+   (item 16's Playwright driver, headed Chrome 159, `python -m http.server`, `--use-adapter-luid=0,90035`, the page showed "amd
+   rdna-4"; RX 9070 XT only, no iGPU run this time): v16s first (current `model.onnx`), then v22f2 copied over it. Boards
+   `train/data/scramble_9x9.txt` (MD 366) and `scramble_6x6.txt` (MD 150). Files `train/data/web25/` (driver, runs, logs; local).
+   | board | W | net | moves | moves/MD | time | estimate | net time | layers | calls |
+   |---|---|---|---|---|---|---|---|---|---|
+   | 9x9 | 100 | v16s | 514 | 1.404 | 5.7 s | 5.8 s | 5.4 s | 513 | 494 x 384 (10.4 ms) |
+   | 9x9 | 100 | v22f2 | 510 | 1.393 | 5.6 s | 5.9 s | 5.3 s | 509 | 463 x 384 (10.3 ms), 42 x 256 |
+   | 9x9 | 1000 | v16s | 498 | 1.361 | 30.7 s | 30.1 s | 27.2 s | 497 | 614 x 1408 (26.6 ms), 362 x 1536 (28.0 ms) |
+   | 9x9 | 1000 | v22f2 | 492 | 1.344 | 29.2 s | 28.9 s | 25.7 s | 491 | 624 x 1408 (25.4 ms), 327 x 1536 (27.0 ms) |
+   | 6x6 | 1000 | v16s | 204 | 1.360 | 6.5 s | 6.2 s | 5.6 s | 203 | 196 x 2432-2688 (27-29 ms) |
+   | 6x6 | 1000 | v22f2 | 202 | 1.347 | 6.4 s | 6.1 s | 5.6 s | 201 | 194 x 2432-2688 (27-28 ms) |
+   Every solution replayed: the page's own check, and again outside it (item 18's `replay.py`): 6 solutions, 0 bad. The v16s reruns
+   repeat item 18 exactly in moves (514 / 498 / 204) and within 0.3 s in time. `node --test web/test_solver.mjs`: 18 pass, 1 todo,
+   0 fail (as before). Same speed as v16s (time per call equal within 5%; the estimate before solving is now within 5% of the actual
+   time, item 18's v16s run was 4-14% under). One board per size, so the shorter solutions (-4 / -6 / -2 moves) only illustrate
+   item 23's dev-board result (v22f2 -0.96% vs v16s at 8x8-10x10, W=1000).

@@ -2489,3 +2489,147 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    every solution replayed (`final26_scr_replay.py`, compare.replay): 9x9 482 moves (1.3169; earlier best 488, v12b W=16000; 44 s);
    10x10 826 / 817 / 856 / 792 / 850 (earlier bests 846 / 819 / 856 / 822 / 858; sum 4,141 vs 4,201, -1.4%; 65 s/board). CSVs in
    `results/` (untracked).
+27. v23: second violation round (v22f2's own beam) and the small sizes, against matched controls (Dec 14 2026; job 011; designed by
+   Claude (Fable 5.2) in the claude.ai chat; gate `train/v23_dev.py` and `train/test_v23.py` committed unchanged as a3d1e68 before any
+   run; dev boards only (DCA test split, Korf-50, report_10x10 untouched); runner scripts `train/data/v23_check.sh`, `v23_sets.sh`,
+   `v23_train.sh`, `v23_report.py`, independent replay `train/data/v23_replay.py`; logs and CSVs in `train/data/v23/`; nets
+   `train/models/v23c/s/a/d.pt` (local)).
+   Idea: item 23 was one step of the old loop "a wide search beats the net that drives it, so teach the net what the wide search
+   kept". This takes the second step (violation sets from v22f2's OWN W=4000 beam at 8x8-10x10, `wl2_*`) and widens the first to 5x5-7x7
+   (`wls_*`, where v22f2 had none). Four 4,000-step updates of v22f2 see the same random batches and differ only in file weights.
+   Claude's sandbox findings before the job (CPU, files staged off this PC; not rerun here):
+   a. wlo_8x8 (item 21, 300 records of v16s's W=4000 beam with real W=128 outcomes). Share of pairs where a net ranks a violation above a
+      top-1000 short-lived position, held-out / all: v16s 0.002 / 0.000 (by construction), v22c0 0.064 / 0.031, v22f2 0.470 / 0.427,
+      v20a 0.625 / 0.614, v15a 0.541 / 0.511. Top long-lived above top short-lived (all): 0.795, 0.796, 0.854, 0.835, 0.817.
+      Correlation of score with real outcome within a record (held-out / all): 0.065 / 0.044, 0.066 / 0.044, 0.195 / 0.110,
+      0.200 / 0.149, 0.204 / 0.131. Reading: the item-23 update moved v16s's violations from "always below" to "level with" the
+      short-lived positions, not above them, and that alone was worth -0.9%; v20a ranks them higher and searches no better, so pushing
+      harder on v16s's old mistakes is not the lever; new mistakes are.
+   b. roc128_8x8 (item 19), correlation with the real W=128 outcome, all / within one beam: v16s 0.191 / 0.083, v22c0 0.190 / 0.083,
+      v20a 0.217 / 0.097, v22f2 0.229 / 0.115, v15a 0.182 / 0.096; Daanbe's net 0.379 / 0.165.
+   c. The build flags work at 5x5: 6 boards, v22f2, CPU, W=4000 vs 1000, --long 32: 49 usable layers, 275 of 3,724 positions per layer
+      alive 32+ layers later, 76.6 of them below the cutoff (27.9%), 71% of records with all 32 violations.
+   Tests first: all thirteen test files "all passed" (`train/data/v23/tests.log`).
+   Builds: all `layers.py build ... --model v22f2.pt --amp --blend 0 --W 4000 --teacher life --life 64 --life-scale 8 --every 8 --m 128
+   --narrow 1000 --long 32` (item 21's flags). Training boards from `gen_data boards`, seeds 5208/5209/5210000000000 (wl2, 150 each) and
+   5305/5306/5307000000000 (wls; 600 / 400 / 300); every file distinct with no repeats against 154-159 other board files. Summary lines:
+   wl2_8x8: "8,775 recorded layers, 7,332 used; positions per layer 3979, alive >= 32 layers later 205.1, of those ranked below the
+   cutoff (violations) 55.9 (27.2%); records with all 32 violations: 80.9%" / "150 boards (150 solved) -> 7,332 records x 128; teacher
+   spread mean 8.0, median 8.0; wall 770s".
+   wl2_9x9: 12,275 / 10,682 used; 3989, 192.1, 51.3 (26.7%); 76.6%; 150 solved -> 10,682 records; spread 8.0 / 8.0; wall 1527s.
+   wl2_10x10: 17,100 / 15,130 used; 3992, 179.3, 47.1 (26.3%); 70.3%; 150 solved -> 15,130 records; spread 8.0 / 8.0; wall 2495s.
+   wls_5x5: 8,600 / 4,853 used; 3736, 274.5, 77.1 (28.1%); 76.6%; 600 solved -> 4,853 records; spread 7.9 / 8.0; wall 296s.
+   wls_6x6: 9,925 / 7,052 used; 3894, 239.6, 67.5 (28.2%); 82.9%; 400 solved -> 7,052 records; spread 7.9 / 8.0; wall 451s.
+   wls_7x7: 11,700 / 9,263 used; 3958, 215.2, 59.5 (27.6%); 82.4%; 300 solved -> 9,263 records; spread 8.0 / 8.0; wall 827s.
+   Lifetimes (cap 64), median: wl2 8x8 / 9x9 / 10x10 11, 11, 10; wls 11, 12, 11 (full lines in `train/data/v23/sets_train.out`).
+   Go / no-go on wl2_8x8: `rollout --W 128 --records 300 --sub 32 --seed 0` (9,600 / 9,600 solved, 17.9 min), then `viol-check`.
+   Group means (outcome - record mean): violations -1.84 (2,233 positions), top short-lived +1.13 (1,639), top all +0.10 (4,784), top
+   long-lived -2.26 (729), below not long-lived +1.40 (2,583). Violations minus another group, same record (mean, s.e., share < 0):
+   | records | against | n | mean | s.e. | share < 0 |
+   |---|---|---|---|---|---|
+   | all | top, short-lived | 284 | -3.33 | 0.25 | 0.799 |
+   | all | top, all | 284 | -2.05 | 0.18 | 0.803 |
+   | first third | top, short-lived | 50 | -2.15 | 0.67 | 0.680 |
+   | first third | top, all | 50 | -1.38 | 0.50 | 0.720 |
+   | middle third | top, short-lived | 58 | -3.59 | 0.63 | 0.776 |
+   | middle third | top, all | 58 | -2.31 | 0.46 | 0.862 |
+   | last third | top, short-lived | 176 | -3.57 | 0.29 | 0.841 |
+   | last third | top, all | 176 | -2.16 | 0.21 | 0.807 |
+   GO: 55.9 >= 16 violations per layer; "all" / "top, all" -2.05 <= -1.0 and -2.05 + 2 x 0.18 = -1.69 < 0 (v16s's own beam in item 21:
+   -2.11, s.e. 0.19). v22f2's own violations are as good in real play as v16s's were.
+   Updates: `train/data/v23_train.sh` = v22_train.sh's v22f2 command (v22_ft.py, v16s recipe, --steps 4000 --lr 2e-4) with
+   `--init train/models/v22f2.pt` and nine files appended: wl_8/9/10 @A, wl2_8/9/10 @B, wls_5/6/7 @C. v23c A=1 B=0 C=0 (control);
+   v23s 1/0/1; v23a 1/1/1; v23d 0.5/0.5/1. Every log starts "init: weights of train/models/v22f2.pt (sha256 4df207b78286f189)".
+   Training 25.6 / 23.8 / 23.9 / 23.9 min. Losses 2000 -> 4000 (teacher; layers total; wl_10x10; wl2_10x10; wls_7x7):
+   v23c 0.2618 -> 0.2644; 4.476 -> 4.397; 0.613 -> 0.588; 0.805 -> 0.792; 0.815 -> 0.812.
+   v23s 0.2828 -> 0.2922; 4.299 -> 4.152; 0.616 -> 0.594; 0.776 -> 0.755; 0.704 -> 0.655.
+   v23a 0.2884 -> 0.3008; 4.235 -> 4.058; 0.626 -> 0.606; 0.704 -> 0.650; 0.697 -> 0.650.
+   v23d 0.2845 -> 0.2935; 4.234 -> 4.063; 0.633 -> 0.620; 0.716 -> 0.669; 0.690 -> 0.639.
+   (Files at weight 0 are still scored, so their losses are reported for every arm.) At step 4000 (`v23_report.py`; v22f2 from
+   `train.py --eval-only` with v23a's arguments):
+   | File (held-out / train layer_pairs; teacher files grand / child) | v22f2 | v23c | v23s | v23a | v23d |
+   |---|---|---|---|---|---|
+   | lay_8x8 | 0.972 / 0.973 | 0.971 / 0.973 | 0.970 / 0.971 | 0.969 / 0.969 | 0.970 / 0.970 |
+   | life_5x5 | 0.861 / 0.870 | 0.861 / 0.869 | 0.856 / 0.863 | 0.854 / 0.860 | 0.856 / 0.863 |
+   | life_6x6 | 0.860 / 0.865 | 0.861 / 0.865 | 0.852 / 0.854 | 0.850 / 0.851 | 0.851 / 0.854 |
+   | life_7x7 | 0.852 / 0.864 | 0.852 / 0.863 | 0.844 / 0.854 | 0.842 / 0.850 | 0.844 / 0.853 |
+   | life_8x8 | 0.816 / 0.835 | 0.817 / 0.834 | 0.812 / 0.824 | 0.809 / 0.817 | 0.811 / 0.821 |
+   | life_9x9 | 0.813 / 0.830 | 0.814 / 0.829 | 0.807 / 0.819 | 0.803 / 0.813 | 0.805 / 0.817 |
+   | life_10x10 | 0.817 / 0.832 | 0.818 / 0.829 | 0.812 / 0.821 | 0.802 / 0.811 | 0.806 / 0.816 |
+   | wl_8x8 | 0.608 / 0.645 | 0.625 / 0.671 | 0.643 / 0.675 | 0.647 / 0.673 | 0.642 / 0.663 |
+   | wl_9x9 | 0.623 / 0.657 | 0.638 / 0.685 | 0.644 / 0.681 | 0.647 / 0.676 | 0.641 / 0.665 |
+   | wl_10x10 | 0.653 / 0.673 | 0.668 / 0.699 | 0.666 / 0.690 | 0.663 / 0.683 | 0.655 / 0.673 |
+   | wl2_8x8 | 0.494 / 0.486 | 0.517 / 0.509 | 0.563 / 0.555 | 0.588 / 0.625 | 0.587 / 0.613 |
+   | wl2_9x9 | 0.488 / 0.487 | 0.510 / 0.512 | 0.551 / 0.549 | 0.589 / 0.628 | 0.585 / 0.615 |
+   | wl2_10x10 | 0.482 / 0.485 | 0.512 / 0.516 | 0.538 / 0.544 | 0.583 / 0.630 | 0.578 / 0.616 |
+   | wls_5x5 | 0.536 / 0.535 | 0.541 / 0.541 | 0.611 / 0.627 | 0.613 / 0.624 | 0.621 / 0.637 |
+   | wls_6x6 | 0.512 / 0.509 | 0.521 / 0.519 | 0.600 / 0.627 | 0.606 / 0.626 | 0.612 / 0.638 |
+   | wls_7x7 | 0.494 / 0.494 | 0.510 / 0.509 | 0.594 / 0.625 | 0.604 / 0.628 | 0.607 / 0.639 |
+   | exact4 4x4 | 0.917 / 0.933 | 0.917 / 0.934 | 0.913 / 0.931 | 0.913 / 0.934 | 0.913 / 0.931 |
+   | dca 5x5 | 0.887 / 0.919 | 0.888 / 0.918 | 0.882 / 0.914 | 0.883 / 0.916 | 0.881 / 0.916 |
+   | dca 6x6 | 0.908 / 0.923 | 0.907 / 0.922 | 0.901 / 0.916 | 0.897 / 0.912 | 0.900 / 0.914 |
+   | dca 7x7 | 0.881 / 0.886 | 0.879 / 0.886 | 0.871 / 0.872 | 0.873 / 0.871 | 0.873 / 0.870 |
+   | op2 6x6 | 0.905 / 0.920 | 0.905 / 0.917 | 0.899 / 0.911 | 0.901 / 0.915 | 0.902 / 0.913 |
+   | op2 7x7 | 0.863 / 0.881 | 0.863 / 0.882 | 0.857 / 0.870 | 0.856 / 0.868 | 0.857 / 0.870 |
+   | op3 6x6 | 0.906 / 0.918 | 0.903 / 0.918 | 0.891 / 0.911 | 0.890 / 0.911 | 0.890 / 0.912 |
+   | op3 7x7 | 0.852 / 0.879 | 0.851 / 0.878 | 0.837 / 0.870 | 0.833 / 0.870 | 0.835 / 0.873 |
+   | dca 8x8 | 0.918 / 0.927 | 0.915 / 0.926 | 0.911 / 0.920 | 0.912 / 0.924 | 0.915 / 0.924 |
+   | op 8x8 | 0.921 / 0.886 | 0.920 / 0.886 | 0.918 / 0.885 | 0.912 / 0.883 | 0.915 / 0.883 |
+   | op2 8x8 | 0.910 / 0.915 | 0.910 / 0.913 | 0.907 / 0.912 | 0.907 / 0.912 | 0.910 / 0.912 |
+   | ensemble 10x10 | 0.799 / 0.808 | 0.793 / 0.801 | 0.789 / 0.800 | 0.792 / 0.804 | 0.797 / 0.806 |
+   Harmless-update check (v23c - v22f2, 22 older files, held-out layer_pairs and grand_pairs; limit -0.015): lowest -0.0063
+   (ensemble 10x10 grand), -0.0031 (op3 6x6), -0.0028 (dca 8x8) -> PASS. The new files are learned (wl2 held-out 0.48-0.49 -> 0.58-0.59
+   with B > 0; wls 0.49-0.54 -> 0.59-0.62 with C > 0) at a cost of 0.005-0.015 on the old life and teacher files.
+   Pilot (`v23_dev.py pilot`, 100 fresh boards per size, seed prefix 54, W=1000, K=12, --amp --blend 0; 18:00-19:21, 81 min). Every run
+   100/100 solved and verified; independent replay (`v23_replay.py pilot`) 3,000 / 3,000 valid, means match. Mean moves:
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v22f2 | 102.27 | 177.35 | 285.82 | 427.19 | 615.60 | 845.27 |
+   | v23c | 102.27 | 177.31 | 286.02 | 427.13 | 614.40 | 844.61 |
+   | v23s | 102.19 | 176.63 | 284.68 | 426.97 | 615.04 | 843.61 |
+   | v23a | 102.19 | 176.57 | 284.30 | 426.35 | 613.98 | 840.85 |
+   | v23d | 102.19 | 176.31 | 284.58 | 425.67 | 612.86 | 841.65 |
+   Printed, vs v22f2 (5x5 / 6x6 / 7x7 / 8x8 / 9x9 / 10x10 %; mean of sizes (95% paired bootstrap); 8-10 pooled; time):
+   v23c: +0.000 / -0.023 / +0.070 / -0.014 / -0.195 / -0.078; -0.040% (-0.129 to +0.047); -0.102% (-0.268 to +0.061); 1.001x; misses.
+   v23s: -0.078 / -0.406 / -0.399 / -0.051 / -0.091 / -0.196; -0.204% (-0.308 to -0.102); -0.129% (-0.297 to +0.037); 1.002x; meets.
+   v23a: -0.078 / -0.440 / -0.532 / -0.197 / -0.263 / -0.523; -0.339% (-0.453 to -0.227); -0.364% (-0.548 to -0.176); 0.991x; meets.
+   v23d: -0.078 / -0.586 / -0.434 / -0.356 / -0.445 / -0.428; -0.388% (-0.493 to -0.281); -0.417% (-0.599 to -0.242); 0.990x; meets.
+   Report only: v23s vs v23c: -0.078 / -0.384 / -0.468 / -0.037 / +0.104 / -0.118; -0.164% (-0.265 to -0.055); 8-10 -0.028% (-0.201 to
+   +0.148). v23a vs v23c: -0.078 / -0.417 / -0.601 / -0.183 / -0.068 / -0.445; -0.299% (-0.409 to -0.189); 8-10 -0.263% (-0.453 to
+   -0.067). v23d vs v23c: -0.078 / -0.564 / -0.503 / -0.342 / -0.251 / -0.350; -0.348% (-0.452 to -0.241); 8-10 -0.316% (-0.497 to
+   -0.138). v23a vs v23s: +0.000 / -0.034 / -0.133 / -0.145 / -0.172 / -0.327; -0.135% (-0.226 to -0.042); 8-10 -0.235% (-0.402 to
+   -0.060). v23d vs v23a: +0.000 / -0.147 / +0.098 / -0.159 / -0.182 / +0.095; -0.049% (-0.142 to +0.043); 8-10 -0.053% (-0.247 to
+   +0.133). "pilot pass: v23d" (lowest mean of the passing arms; v23d and v23a are level with each other).
+   Full gate (`v23_dev.py full`, 120 other fresh boards per size, seed prefix 55; 19:21-21:53, 151 min). Every run 120/120 solved and
+   verified; independent replay (`v23_replay.py full`) 3,600 / 3,600 valid, means match. Mean moves, moves/MD:
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v22f2 W=1000 | 103.02, 1.3687 | 177.27, 1.3317 | 286.77, 1.3200 | 428.16, 1.3093 | 613.33, 1.3032 | 847.47, 1.3071 |
+   | v23c W=1000 | 103.02, 1.3687 | 177.18, 1.3310 | 286.60, 1.3192 | 428.48, 1.3102 | 613.78, 1.3042 | 847.30, 1.3069 |
+   | v23d W=1000 | 102.73, 1.3649 | 176.65, 1.3270 | 285.05, 1.3121 | 427.04, 1.3058 | 611.97, 1.3003 | 844.27, 1.3022 |
+   | v22f2 W=2500 | 102.62, 1.3634 | 176.18, 1.3235 | 284.57, 1.3099 | 425.14, 1.3000 | 609.17, 1.2944 | 842.07, 1.2988 |
+   | v23d W=2500 | 102.43, 1.3609 | 175.70, 1.3199 | 283.63, 1.3056 | 423.68, 1.2955 | 607.08, 1.2899 | 836.68, 1.2905 |
+   s/board W=1000 v22f2 / v23d: 0.202 / 0.201, 0.366 / 0.368, 0.797 / 0.795, 1.404 / 1.403, 2.746 / 2.712, 4.343 / 4.283.
+   Printed:
+   v23d vs v22f2 W=1000: -0.275 (17/101/2) / -0.348 (35/71/14) / -0.599 (62/35/23) / -0.261 (60/19/41) / -0.223 (64/9/47) / -0.378
+   (68/6/46); "5-10 mean of sizes -0.347% (95% paired bootstrap -0.441 to -0.255%); 8-10 pooled -0.301% (-0.468 to -0.141%); time 0.990x".
+   v23d vs v22f2 W=2500: -0.179 (14/103/3) / -0.274 (33/73/14) / -0.328 (53/36/31) / -0.345 (61/19/40) / -0.342 (70/15/35) / -0.639
+   (77/1/42); "5-10 mean of sizes -0.351% (95% paired bootstrap -0.434 to -0.268%); 8-10 pooled -0.476% (-0.621 to -0.334%); time 0.990x".
+   "v23d: meets the full rule".
+   v23d vs v23c W=1000: -0.275 / -0.301 / -0.541 / -0.335 / -0.296 / -0.358; mean -0.351% (-0.441 to -0.261); 8-10 -0.333% (-0.489 to
+   -0.181); 0.988x.
+   v23c vs v22f2 W=1000 (report only, cannot pass): +0.000 / -0.047 / -0.058 / +0.074 / +0.073 / -0.020; mean +0.004% (-0.070 to
+   +0.078); 8-10 +0.032% (-0.108 to +0.170); 1.002x.
+   "full pass: v23d".
+   Elapsed: tests 14:11-14:15; go / no-go 14:16-14:47 (31 min); five more builds 14:47-16:20 (93 min); four updates + eval
+   16:20-17:59 (99 min); pilot 81 min; full 151 min; total about 7 h 45 min.
+   Result: ADOPT v23d (v22f2 + 4,000 steps with wl at 0.5, wl2 at 0.5, wls at 1). Full gate on fresh boards: -0.35% mean of sizes at
+   both W=1000 and W=2500, shorter at every size, no slower (0.99x); its matched control v23c (more of the same) is level with v22f2
+   (+0.00%), so the gain is the new sets. Answers from the pilot's comparison lines: (1) the small-size sets helped at 5x5-7x7: v23s vs
+   v23c -0.08 / -0.38 / -0.47% (mean of all six sizes -0.16%, interval -0.27 to -0.06), mostly at 6x6 and 7x7; they did nothing at
+   8x8-10x10 (pooled -0.03%). (2) v22f2's own-beam sets helped at 8x8-10x10: v23a vs v23s -0.15 / -0.17 / -0.33%, pooled -0.24%
+   (-0.40 to -0.06). Splitting the dose between old and new wl files (v23d vs v23a) made no clear difference (-0.05%, interval
+   -0.14 to +0.04); v23d won the pilot by the lower mean, not by a significant margin. The loop's second step worked about a third
+   as well as the first (item 23: -0.96% at 8-10 vs -0.30% / -0.48% here at W=1000 / 2500). Untested: one lr and step count; one
+   seed per arm; W=4000 against narrow 1000 only; the very-wide operating point (W=16000) and report sets; web/ and the README were
+   not changed (job's instruction).

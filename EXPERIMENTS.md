@@ -2653,3 +2653,49 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Same speed as v22f2 (time per call equal within 3%). The estimates this time were 4-20% under the actual time for both nets (the
    startup bench varies run to run). One board per size, so the shorter solutions (-6 / -8 / -4 moves) only illustrate item 27's
    dev-board result (v23d -0.35% vs v22f2, mean of 5x5-10x10, W=1000 and 2500).
+29. Report-only evaluation of v23d (Dec 14-15 2026; job 012 parts B and C; no training, selection or code changes; code at 291647a;
+   files `train/data/final29_*`; runner `train/data/final29_run.sh` (item 26's `final26_run.sh` with `v23d.pt` in place of
+   `v22f2.pt`), report `final29_report.py` (item 26's with v23d, and v22f2 / v15a comparisons), local). Same held-out sets and
+   protocol as items 7, 15 and 26: ALL boards of the DeepCubeA test splits (5x5-8x8) and `report_10x10.txt`; v23d `--amp --blend 0`,
+   `--W 4000` on all five, `--W 16000` on the 8x8 test split; run once, every result kept, nothing chosen from them (v23d was
+   selected on dev boards only, item 27). Every board solved and 0 retried in every run; total wall 7,677 s for part C (22:04-00:12;
+   8,045 s with part B). Every solution (v23d's, v22f2's, v15a's, Daanbe's net's, item 7's and DeepCubeA's published ones) replayed by
+   `final29_report.py` (compare.replay); v22f2's and v15a's numbers replayed again match items 26 and 15 exactly.
+   | Size | boards | DeepCubeA published: mean, moves/MD | v23d W=4000: solved, mean, moves/MD, s/board | v22f2 W=4000 (item 26) | v15a W=4000 (item 15) |
+   |---|---|---|---|---|---|
+   | 5x5 | 250 | 101.83, 1.3430 | 250/250, 102.34, 1.3498, 0.50 | 102.45, 1.3513, 0.48 | 102.40, 1.3506, 1.16 |
+   | 6x6 | 262 | 176.60, 1.2982 | 262/262, 178.33, 1.3109, 1.11 | 178.66, 1.3133, 1.10 | 178.53, 1.3124, 2.71 |
+   | 7x7 | 270 | 283.56, 1.3076 | 270/270, 281.50, 1.2981, 2.70 | 282.38, 1.3022, 2.68 | 284.66, 1.3127, 6.78 |
+   | 8x8 | 232 | 425.74, 1.2904 | 232/232, 425.62, 1.2900, 5.06 | 426.44, 1.2925, 5.07 | 426.57, 1.2929, 11.91 |
+   | 10x10 report | 50 | (none) | 50/50, 835.10, 1.2883, 16.06 | 839.18, 1.2946, 16.43 | 848.58, 1.3091, 38.59 |
+   | 8x8, W=16000 | 232 | 425.74, 1.2904 | 232/232, 422.12, 1.2794, 19.63 | 422.94, 1.2819, 19.56 | 423.03, 1.2822, 46.93 |
+   (DeepCubeA's net in our beam, Daanbe's net and the baseline: item 26's table, unchanged. 10x10: v23d on the baseline's 49 solved
+   boards 834.33, 1.2884.)
+   Shorter / equal / longer (change in summed moves):
+   | Comparison | 5x5 | 6x6 | 7x7 | 8x8 | 10x10 |
+   |---|---|---|---|---|---|
+   | v23d W=4000 vs DeepCubeA | 0 / 190 / 60 (+0.50%) | 14 / 78 / 170 (+0.98%) | 151 / 55 / 64 (-0.73%) | 108 / 30 / 94 (-0.03%) | |
+   | v22f2 W=4000 vs DeepCubeA (item 26) | 0 / 175 / 75 (+0.61%) | 13 / 66 / 183 (+1.17%) | 131 / 51 / 88 (-0.42%) | 85 / 24 / 123 (+0.17%) | |
+   | v15a W=4000 vs DeepCubeA (item 15) | 0 / 182 / 68 (+0.57%) | 11 / 71 / 180 (+1.09%) | 75 / 45 / 150 (+0.39%) | 77 / 39 / 116 (+0.20%) | |
+   | v23d W=4000 vs v22f2 W=4000 | 20 / 224 / 6 (-0.11%) | 62 / 165 / 35 (-0.19%) | 121 / 89 / 60 (-0.31%) | 109 / 47 / 76 (-0.19%) | 25 / 8 / 17 (-0.49%) |
+   | v23d W=4000 vs v15a W=4000 | 18 / 221 / 11 (-0.06%) | 58 / 162 / 42 (-0.12%) | 192 / 38 / 40 (-1.11%) | 116 / 36 / 80 (-0.22%) | 40 / 3 / 7 (-1.59%) |
+   | v23d W=4000 vs DeepCubeA's net in our beam W=4000 | 0 / 194 / 56 (+0.47%) | 28 / 108 / 126 (+0.60%) | 210 / 24 / 36 (-1.78%) | | |
+   | v23d W=4000 vs v10 W=4000 (item 7) | | | | | 50 / 0 / 0 (-7.00%) |
+   | v23d W=4000 vs baseline W=10000 | | | | | 49 / 0 / 0 (-18.63%, 49 boards) |
+   | v23d W=16000 vs DeepCubeA | | | | 170 / 21 / 41 (-0.85%) | |
+   | v23d W=16000 vs v22f2 W=16000 | | | | 111 / 56 / 65 (-0.20%) | |
+   | v23d W=16000 vs v15a W=16000 | | | | 104 / 52 / 76 (-0.22%) | |
+   | v23d W=16000 vs v23d W=4000 | | | | 166 / 43 / 23 (-0.82%) | |
+   | v23d W=4000 vs Daanbe W=1000 (5.1 vs 12.6 s/board) | | | | 107 / 33 / 92 (-0.06%) | |
+   | v23d W=16000 vs Daanbe W=1000 | | | | 166 / 26 / 40 (-0.88%) | |
+   | v23d W=4000 vs Daanbe W=4000 (equal width) | | | | 43 / 20 / 169 (+0.91%) | |
+   | v23d W=16000 vs Daanbe W=4000 (19.6 vs 49.0 s/board) | | | | 88 / 30 / 114 (+0.08%) | |
+   Summary: v23d is shorter than v22f2 at every size at equal width and time: -0.11 / -0.19 / -0.31 / -0.19% (5x5-8x8), -0.49% on the
+   10x10 report set, -0.20% at 8x8 W=16000, consistent with item 27's dev-board gate (-0.35% mean of sizes). Against DeepCubeA's
+   published solutions: +0.50 / +0.98 / -0.73 / -0.03% at W=4000 (8x8 now level), -0.85% at 8x8 W=16000. At 8x8 v23d W=4000 is level
+   with Daanbe's net in our beam at W=1000 (-0.06%) at 0.40x its time, and at W=16000 within 0.08% of Daanbe's W=4000 at 0.40x. One
+   seed. These boards are used once per network; nothing is tuned or selected on them.
+   Job 012 part B, Hayden's own scrambles (not dev or test boards; nothing chosen from them), v23d `--amp --blend 0 --W 16000`, every
+   solution replayed (`final29_scr_replay.py`, compare.replay): 9x9 484 moves (1.3224; best so far 482, v22f2; 45 s); 10x10 822 / 799
+   / 842 / 800 / 834 (bests so far, v22f2: 826 / 817 / 856 / 792 / 850; sum 4,097 vs 4,141, -1.1%; 65 s/board). CSVs in `results/`
+   (untracked).

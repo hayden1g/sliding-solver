@@ -2633,3 +2633,23 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    as well as the first (item 23: -0.96% at 8-10 vs -0.30% / -0.48% here at W=1000 / 2500). Untested: one lr and step count; one
    seed per arm; W=4000 against narrow 1000 only; the very-wide operating point (W=16000) and report sets; web/ and the README were
    not changed (job's instruction).
+28. Browser solver: v23d (Dec 14 2026; job 012 part A; `web/` with only `model.onnx` changed: v23d (item 27) instead of v22f2,
+   same 32-channel shape; no training or selection; no publishing). Export: `python web/export_onnx.py train/models/v23d.pt
+   web/model_v23d.onnx`, kept as `web/model.onnx` (614 KB, sha256 30fbd254...). Largest |ONNX - PyTorch| over 64 random boards:
+   7.6e-6 / 1.5e-5 / 1.5e-5 / 6.1e-5 / 6.1e-5 / 2.4e-4 at 3x3 / 4x4 / 5x5 / 8x8 / 10x10 / 13x13 (limit 0.01). Measured exactly as in
+   item 25 (headed Chrome 159, RX 9070 XT via `--use-adapter-luid=0,90035`, the page showed "amd rdna-4"): v22f2 first (current
+   `model.onnx`), then v23d copied over it. Boards `train/data/scramble_9x9.txt` (MD 366) and `scramble_6x6.txt` (MD 150). Files
+   `train/data/web28/` (driver, runs, logs; local).
+   | board | W | net | moves | moves/MD | time | estimate | net time | layers | calls |
+   |---|---|---|---|---|---|---|---|---|---|
+   | 9x9 | 100 | v22f2 | 510 | 1.393 | 5.6 s | 4.6 s | 5.2 s | 509 | 463 x 384 (10.2 ms), 42 x 256 |
+   | 9x9 | 100 | v23d | 504 | 1.377 | 5.4 s | 4.3 s | 5.1 s | 503 | 484 x 384 (9.9 ms), 15 x 256 |
+   | 9x9 | 1000 | v22f2 | 492 | 1.344 | 31.0 s | 26.7 s | 27.1 s | 491 | 624 x 1408 (27.1 ms), 327 x 1536 (28.1 ms) |
+   | 9x9 | 1000 | v23d | 484 | 1.322 | 30.1 s | 24.8 s | 26.5 s | 483 | 684 x 1408 (26.9 ms), 262 x 1536 (28.1 ms) |
+   | 6x6 | 1000 | v22f2 | 202 | 1.347 | 6.3 s | 5.1 s | 5.4 s | 201 | 138 x 2560 (27.0 ms), 40 x 2688, 16 x 2432 |
+   | 6x6 | 1000 | v23d | 198 | 1.320 | 6.3 s | 6.0 s | 5.4 s | 197 | 149 x 2560 (27.8 ms), 30 x 2432, 11 x 2688 |
+   Every solution replayed: the page's own check, and again outside it (`replay.py`): 6 solutions, 0 bad. The v22f2 reruns repeat
+   item 25 exactly in moves (510 / 492 / 202) and within 1.8 s in time. `node --test web/test_solver.mjs`: 18 pass, 1 todo, 0 fail.
+   Same speed as v22f2 (time per call equal within 3%). The estimates this time were 4-20% under the actual time for both nets (the
+   startup bench varies run to run). One board per size, so the shorter solutions (-6 / -8 / -4 moves) only illustrate item 27's
+   dev-board result (v23d -0.35% vs v22f2, mean of 5x5-10x10, W=1000 and 2500).

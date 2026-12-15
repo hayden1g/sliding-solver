@@ -2910,3 +2910,21 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    most: v25m vs v25a -0.045% (-0.13 to +0.04), vs v25w -0.076% (-0.17 to +0.02), both intervals across zero. The third violation round
    is worth about a third of the second (best arm -0.13% vs item 27's -0.39% on its pilot), as the second was about a third of the
    first (items 23 and 27). The profile says the net is 95-97% of search time, so any further gain at equal time has to come from the net.
+31. v24 feasibility check on CPU (Dec 15 2026, [design](train/V24_DESIGN.md),
+   [probe](train/v24_probe.py)). No training, GPU run or adoption decision. On the item 28
+   v23d browser export in fp32, 12 fresh 6x6 dev starts (prefix 56), W=384 against 96,
+   12/12 verified. Rescore each full kept layer after transposing the cells and tile goals,
+   retaining native lifetimes (every eighth depth with ≥32 real layers left, cap 64).
+   Across 220 layers the two top sets shared 59.2% of slots. Of 1,888 long survivors
+   below the transposed cutoff, 838 (44.4%) were in the original top 96. Restart these
+   in transposed coordinates at W=32 against uniform transposed top and against short
+   lines (life ≤7) with the same rank disagreement. Three per group at three depths per
+   start, 324/324 verified. Mean within-start differences −1.17 and −2.61 moves respectively
+   (SE 0.46 and 0.65 over starts). All paths replayed via summarize.replay and gen_data
+   path (sp::verify). Small, correlated sample using one scorer.
+   Second CPU check (same probe with `--wide`, 5x5 dev, prefix 56, W=4000 vs 1000,
+   8/8 verified by both replays). Across 65 eligible layers 2,132/5,320 (40.1%) of the
+   twin violations were in the original top 1000. Sampling by the new ranking increased
+   these examples from 1.88 to 10.68 per record, their share as the preferred position
+   in qualifying pairs from 10,621/259,444 (4.09%) to 60,554/263,552 (22.98%) before
+   subsetting. The separate 8x8 dev screen and both fresh search gates remain unrun.

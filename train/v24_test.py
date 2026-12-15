@@ -243,7 +243,7 @@ def dry_run(case):
         ref.write_bytes(b"parent")
 
         def fake(cmd, check, timeout):
-            assert check and 0 < timeout <= 600 * 60
+            assert check and 0 < timeout <= dev.JOB_MINUTES * 60
             if cmd[1] == "boards":
                 n, count, seed = map(int, cmd[2:5])
                 kind = cmd[5].stem.split("_")[1]

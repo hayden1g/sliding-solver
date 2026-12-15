@@ -21,6 +21,9 @@ from v24_data import ROOT, COUNTS, VIEWS, starts, archive
 from xsearch import PUZZLE_DIR
 
 REF, CAND = "v23d", "v24"
+# The whole job, screen included. Was 600 (the design's own estimate is 570-597 min when both gates run); raised by
+# Claude at review so a run that is merely slow is not thrown away. The pilot / full limits (180 / 420) are unchanged.
+JOB_MINUTES = 840
 STAGES = {"screen": (56, {8: 100}), "train": (57, COUNTS),
           "pilot": (58, dict.fromkeys(COUNTS, 100)), "full": (59, dict.fromkeys(COUNTS, 120))}
 
@@ -140,7 +143,7 @@ def job(device, generator):
     frozen.update(digest([ROOT / "v24_screen.npz"]))
     remaining()
     log("screen passed")
-    deadline = start + 600 * 60
+    deadline = start + JOB_MINUTES * 60
     frozen.update(digest(generate("train", seen, generator, run)))
     for n in COUNTS:
         run([*py, "train/v24_data.py", str(n), *opts])
@@ -160,7 +163,7 @@ def job(device, generator):
     check_hashes(frozen)
     for stage, minutes in (("pilot", 180), ("full", 420)):
         # Retain the v23 stage limits inside the overall job limit.
-        deadline = min(start + 600 * 60, time.monotonic() + minutes * 60)
+        deadline = min(start + JOB_MINUTES * 60, time.monotonic() + minutes * 60)
         frozen.update(digest(generate(stage, seen, generator, run)))
         mean, passed = search(stage, device, generator, run)
         check_hashes(frozen)

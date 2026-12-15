@@ -44,6 +44,9 @@ each), following `AGENTS.md`.
   round (v25a), a W=16000 teacher with elite lifetimes (v25w; 3.6x the violations per layer, 40% outside a W=4000 beam), both at half
   dose (v25m). Pilot vs v23d, mean of sizes: -0.09 / -0.06 / -0.13% (rule -0.15%); v25w vs v25a +0.03%. Each round is worth about a
   third of the one before (-0.96, -0.35, ~-0.13%). The net is 95-97% of search time (prof_beam.py).
+- v24 (item 31, Dec 15; Astra's design): mining v23d's own beam across the transpose, NOT ADOPTED (pilot: v24 -0.04% vs v23d;
+  re-mining at the student's cutoff +0.17% vs transposed copies, which were level with plain round-3 data). A plain 4,000-step
+  update alone gave -0.09% vs v23d there, so item 30 (no control) may partly be extra steps.
 - Previous best: **v22f2** (item 23, Dec 13-14): v16s + 4,000 steps of its own recipe (`train/v22_ft.py --init v16s.pt --steps 4000
   --lr 2e-4`) with the wide-beam violation sets `wl_8x8/9x9/10x10.npz@1` added (positions v16s's W=4000 beam ranks below 1000 yet
   keeps alive 32+ layers). Passed the predeclared full gate on fresh dev boards: vs v16s -0.96% pooled at 8-10, W=1000 (-0.55 / -0.56 /

@@ -2910,7 +2910,26 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    most: v25m vs v25a -0.045% (-0.13 to +0.04), vs v25w -0.076% (-0.17 to +0.02), both intervals across zero. The third violation round
    is worth about a third of the second (best arm -0.13% vs item 27's -0.39% on its pilot), as the second was about a third of the
    first (items 23 and 27). The profile says the net is 95-97% of search time, so any further gain at equal time has to come from the net.
-31. v24 feasibility check on CPU (Dec 15 2026, [design](train/V24_DESIGN.md),
+31. v24: lifetimes across the transpose (Astra's design) (Dec 15 2026; job 014; designed by GPT-6.3 Astra via Codex, branch
+   `origin/codex/v24-design` (ce0921c), merged as a544ef4; [design](train/V24_DESIGN.md), code `train/v24.py`, `v24_data.py`,
+   `v24_dev.py`, `v24_probe.py`, `v24_test.py`; dev boards only (DCA test split, Korf-50, report_10x10 untouched); one command,
+   log `train/data/v24_run.log`, files in `train/data/v24/`, nets `train/models/v24_plain/self/flip.pt` and `v24.pt` (local)).
+   Review (Claude (Opus) in the claude.ai chat): the branch adds only new files (V24_DESIGN.md, v24.py, v24_data.py, v24_dev.py,
+   v24_probe.py, v24_test.py) and an EXPERIMENTS.md entry. Claude ran v24_test.py in the sandbox with a Linux gen_data (all 7 parts
+   pass, also with 013's changed layers.py), built v24.recipe from the real v23d.pt (22 layer files, seed 240, 4000 steps, lr 2e-4),
+   and checked every input it needs exists here. One change: the whole-job limit was 600 min while the design's own estimate is
+   570-597 min, and a timeout throws the run away; it is now JOB_MINUTES = 840 (pilot / full limits 180 / 420 unchanged); commit
+   874cf64 "v24: job limit 840 min (review)" (v24_dev.py sha256 01bf2c1d09cc0f7a, v24_test.py 6c9ae21aa16c7a38). Tests here: every
+   train/test_*.py, v21_test.py and `v24_test.py build/Release/gen_data.exe` "all passed" (`train/data/v24_job/tests.out`).
+   Idea (design): rescore each kept layer of v23d's own W=4000 beam after transposing cells and tile goals (one frozen-v23d forward
+   per layer) and keep the native lifetimes. X = positions the native beam keeps (native rank r < 1000) and that live 32+ layers, but
+   that the transposed view ranks below 1000 (q >= 1000): the student's own cutoff would prune them in the other orientation.
+   Four matched 4,000-step updates of v23d, all with v23d's full recipe and one new file per size (5x5-10x10) appended:
+   v24_plain (native cells, sampled by r, weight 0: another update alone), v24_self (native cells, by r, weight 1: an ordinary round 3),
+   v24_flip (transposed cells of the same sampled positions and labels, weight 1), v24 (transposed cells sampled by q, weight 1: mine
+   at the student's own cutoff). Seed 240, fresh AdamW 2e-4, 500-step warmup, cosine.
+   Branch's CPU feasibility text (unchanged):
+   v24 feasibility check on CPU (Dec 15 2026, [design](train/V24_DESIGN.md),
    [probe](train/v24_probe.py)). No training, GPU run or adoption decision. On the item 28
    v23d browser export in fp32, 12 fresh 6x6 dev starts (prefix 56), W=384 against 96,
    12/12 verified. Rescore each full kept layer after transposing the cells and tile goals,
@@ -2928,3 +2947,75 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    these examples from 1.88 to 10.68 per record, their share as the preferred position
    in qualifying pairs from 10,621/259,444 (4.09%) to 60,554/263,552 (22.98%) before
    subsetting. The separate 8x8 dev screen and both fresh search gates remain unrun.
+   GPU screen (100 fresh 8x8 starts, prefix 56; rule: >= 8 X per eligible layer, X >= 25% of twin violations, restart contrasts
+   X - student top <= -1.0 and X - short disagreements <= -1.5, each with mean + 2 SE < 0), as printed: sources 100/100 verified,
+   4,888 layers; "per layer native 56.36, twin 71.95, newly exposed 37.22 (51.7% of twin violations)"; "restart solutions 7200/7200
+   verified"; "X - [student top, same disagreement short], 100 starts: mean [-1.485 -2.93833333], mean + 2 SE [-1.04866373
+   -2.48194939]"; "v24 screen passed" (+23.0 min).
+   Builds (training starts prefix 57: 600 / 400 / 300 / 200 / 175 / 150 at 5x5-10x10; every source verified), as printed per size:
+   | Size | per layer native / twin / newly exposed (share of twin violations) | sampled X per record self / flip / cross | records per view (train) |
+   |---|---|---|---|
+   | 5x5 | 77.66 / 82.63 / 31.50 (38.1%) | 2.00 / 2.00 / 10.70 | 4,893 (4,406) |
+   | 6x6 | 66.53 / 74.99 / 32.64 (43.5%) | 2.07 / 2.07 / 12.86 | 7,037 (6,317) |
+   | 7x7 | 59.74 / 71.65 / 34.29 (47.9%) | 2.19 / 2.19 / 14.48 | 9,233 (8,313) |
+   | 8x8 | 57.17 / 74.11 / 38.47 (51.9%) | 2.46 / 2.46 / 15.90 | 9,632 (8,665) |
+   | 9x9 | 54.06 / 74.37 / 40.79 (54.9%) | 2.59 / 2.59 / 16.84 | 12,430 (11,151) |
+   | 10x10 | 49.46 / 72.46 / 41.67 (57.5%) | 2.66 / 2.66 / 17.66 | 15,004 (13,521) |
+   "sets complete" +143.0 min.
+   Updates (`train/data/v24_job/report.py`, from the `_log.json` files; 28.6 / 28.8 / 28.8 / 28.8 min). New files' layer_pairs
+   held-out / train (each arm's own file: plain and self `v24_self_*`, flip `v24_flip_*`, v24 `v24_cross_*`), 5x5 ... 10x10:
+   v24_plain 2k: .547/.546 .525/.530 .520/.522 .514/.521 .518/.518 .512/.519; 4k: .552/.550 .530/.535 .524/.527 .522/.524 .520/.523
+   .516/.522. v24_self 2k: .573/.580 .560/.582 .558/.583 .556/.592 .561/.596 .554/.603; 4k: .584/.591 .570/.595 .570/.598 .569/.610
+   .571/.616 .568/.623. v24_flip 2k: .665/.662 .656/.666 .649/.668 .647/.669 .644/.666 .637/.661; 4k: .670/.671 .663/.674 .655/.676
+   .654/.678 .649/.676 .646/.674. v24 2k: .575/.578 .556/.569 .553/.569 .536/.573 .531/.574 .532/.578; 4k: .583/.591 .568/.583
+   .563/.585 .549/.590 .542/.592 .542/.601.
+   teacher_loss 2k -> 4k: plain 0.2958 -> 0.2960; self 0.3096 -> 0.3161; flip 0.3140 -> 0.3217; v24 0.3335 -> 0.3485 (layers_loss
+   6.298 -> 6.145, 6.200 -> 5.975, 6.002 -> 5.795, 6.441 -> 6.147).
+   Teacher grand pairs at 4k (exact4, dca 5/6/7, op2 6/7, op3 6/7, dca 8, op 8, op2 8, ensemble 10x10):
+   plain .915 .882 .896 .871 .901 .854 .885 .837 .914 .914 .908 .793; self .914 .887 .898 .869 .902 .857 .889 .836 .915 .911 .910 .795;
+   flip .910 .881 .895 .864 .897 .850 .875 .833 .905 .909 .904 .788; v24 .908 .879 .898 .858 .895 .850 .871 .825 .906 .907 .904 .779.
+   (2k values within 0.006 of these; full table in `train/data/v24_job/report.out`.) For scale, v23d's own eval in item 30 (v25m's
+   arguments, same teacher files): .913 .881 .900 .873 .902 .857 .890 .835 .915 .915 .910 .797; v24 is lowest on most teacher files
+   (-0.019 at op3 6x6, -0.018 on the 10x10 ensemble, -0.015 at dca 7x7); no damage check was part of this design.
+   Pilot (100 fresh boards per size, prefix 58, W=1000, K=12, --amp --blend 0, --retry 0; +259.5 to about +341 min). Every run
+   100/100 solved and verified by the script (gen_data replay, stored lengths checked); independent replay
+   (`train/data/v24_job/replay.py`) 3,000 / 3,000 valid, means match. Mean moves (s/board):
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v23d | 103.64 (0.206) | 178.64 (0.361) | 285.38 (0.770) | 429.44 (1.387) | 611.65 (2.651) | 851.53 (4.220) |
+   | v24_plain | 103.52 (0.205) | 178.58 (0.361) | 284.76 (0.773) | 428.94 (1.387) | 611.27 (2.658) | 851.35 (4.241) |
+   | v24_self | 103.58 (0.205) | 178.46 (0.359) | 284.68 (0.779) | 428.40 (1.372) | 610.69 (2.639) | 848.27 (4.248) |
+   | v24_flip | 103.50 (0.205) | 178.32 (0.360) | 284.76 (0.786) | 428.66 (1.371) | 610.45 (2.642) | 848.61 (4.253) |
+   | v24 | 103.52 (0.205) | 178.44 (0.359) | 285.10 (0.789) | 428.62 (1.372) | 612.97 (2.660) | 851.91 (4.287) |
+   Printed (5x5 / 6x6 / 7x7 / 8x8 / 9x9 / 10x10 %, short/equal/long; summary line):
+   v24 vs v23d: -0.116 (10/86/4) / -0.112 (23/63/14) / -0.098 (40/22/38) / -0.191 (49/13/38) / +0.216 (41/6/53) / +0.045 (43/4/53);
+   "5-10 mean of sizes -0.043% (95% paired bootstrap -0.142 to +0.061%); 8-10 pooled +0.046% (-0.135 to +0.223%); time 1.008x".
+   Report only:
+   v24_plain vs v23d: -0.116 (8/90/2) / -0.034 (13/77/10) / -0.217 (41/41/18) / -0.116 (39/29/32) / -0.062 (41/11/48) / -0.021
+   (48/7/45); mean -0.094% (-0.184 to -0.005); 8-10 pooled -0.056% (-0.220 to +0.113); time 1.003x.
+   v24_self vs v24_plain: +0.058 (2/94/4) / -0.067 (16/73/11) / -0.028 (33/36/31) / -0.126 (48/15/37) / -0.095 (47/12/41) / -0.362
+   (57/7/36); mean -0.103% (-0.193 to -0.011); 8-10 pooled -0.222% (-0.400 to -0.040); time 0.998x.
+   v24_flip vs v24_self: -0.077 (6/91/3) / -0.078 (17/73/10) / +0.028 (27/43/30) / +0.061 (39/22/39) / -0.039 (43/9/48) / +0.040
+   (47/5/48); mean -0.011% (-0.096 to +0.076); 8-10 pooled +0.019% (-0.140 to +0.181); time 1.002x.
+   v24 vs v24_plain: +0.000 (7/86/7) / -0.078 (23/59/18) / +0.119 (30/25/45) / -0.075 (41/14/45) / +0.278 (42/10/48) / +0.066
+   (42/3/55); mean +0.052% (-0.049 to +0.155); 8-10 pooled +0.103% (-0.087 to +0.292); time 1.005x.
+   v24 vs v24_self: -0.058 (9/84/7) / -0.011 (17/67/16) / +0.148 (28/28/44) / +0.051 (39/17/44) / +0.373 (45/9/46) / +0.429
+   (30/8/62); mean +0.155% (+0.058 to +0.254); 8-10 pooled +0.325% (+0.149 to +0.504); time 1.007x.
+   v24 vs v24_flip: +0.019 (6/87/7) / +0.067 (15/64/21) / +0.119 (32/32/36) / -0.009 (47/16/37) / +0.413 (34/14/52) / +0.389
+   (34/3/63); mean +0.166% (+0.073 to +0.262); 8-10 pooled +0.306% (+0.136 to +0.475); time 1.006x.
+   "pilot missed. Keep v23d." (v23's rule: mean of sizes <= -0.15%; the script exits 1 there by design). The full stage did not run,
+   so the "larger step attributable to re-mining" line was never printed.
+   Elapsed: merge and tests 09:09-09:16; run 09:16-14:57 (5 h 41 min: screen 23 min, six builds 120 min, four updates 117 min,
+   pilot about 82 min); total about 5 h 50 min.
+   Untested: one seed per arm; one lr / step count; weight 1 per new file only; W=4000 against 1000 and --long 32 only; the full gate
+   and W=2500.
+   Result: NOT ADOPTED; v23d stays the best net (stopped at the pilot: v24 -0.04% vs v23d, interval -0.14 to +0.06). Answers from
+   the report-only lines: (1) transposed copies of round-3 data did not help: v24_flip vs v24_self -0.01% (-0.10 to +0.08), 8-10
+   +0.02%; the net fits the transposed copies far more easily (held-out .65-.67 vs .57) without searching any better. (2) Re-mining
+   at the student's own cutoff hurt: v24 vs v24_flip +0.17% (+0.07 to +0.26), 8-10 +0.31% (+0.14 to +0.48), and vs v24_self +0.16%
+   (+0.06 to +0.25), worst at 9x9 / 10x10 (+0.37 to +0.43%); it also lowered the teacher agreement most. Although the screen's X
+   positions restart shorter than the student's top (-1.49) and than short disagreements (-2.94), training on them made search
+   worse. Also from these lines: an ordinary round 3 helped against a plain update (v24_self vs v24_plain -0.10%, -0.19 to -0.01;
+   8-10 -0.22%), and a plain 4,000-step update alone was itself -0.09% vs v23d (-0.18 to -0.01; 8-10 -0.06%). Item 30 had no
+   control arm; on this evidence part of its v25a / v25m gains vs v23d (-0.09% / -0.13%) may be the extra steps alone (items 23 and
+   27 measured that control at -0.03% and +0.00%).

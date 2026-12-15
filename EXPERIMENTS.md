@@ -2699,3 +2699,214 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    solution replayed (`final29_scr_replay.py`, compare.replay): 9x9 484 moves (1.3224; best so far 482, v22f2; 45 s); 10x10 822 / 799
    / 842 / 800 / 834 (bests so far, v22f2: 826 / 817 / 856 / 792 / 850; sum 4,097 vs 4,141, -1.1%; 65 s/board). CSVs in `results/`
    (untracked).
+30. v25: a 16x wider teacher with elite lifetimes, against one more standard round (Dec 15 2026; job 013; designed by Claude
+   (Fable 5.2) in the claude.ai chat; `train/layers.py` (elite lifetimes), `train/v25_dev.py`, `train/test_v25.py`, `train/prof_beam.py`
+   committed unchanged as 286e6ac before any run; dev boards only (DCA test split, Korf-50, report_10x10 untouched); runner scripts
+   `train/data/v25_check.sh`, `v25_sets.sh`, `v25_train.sh`, `v25_report.py`, `v25_ranks.py`, independent replay `v25_replay.py`; logs
+   and CSVs in `train/data/v25/`; nets `train/models/v25a/w/m.pt` (local)).
+   Idea: items 23 and 27 taught the net what a 4x wider beam of its own keeps alive (violations: ranked below 1000 in a W=4000 layer,
+   alive 32+ layers later); the first round was worth -0.96% at 8x8-10x10, the second -0.35% (six sizes), yet the beam still sends 27%
+   of its long-lived lines below the cutoff. One reading: the teacher, not the supply of mistakes, is the limit. A 16x wider teacher
+   (W=16000) sees lines that fall far below the cutoff and come back; and since "alive in a 16000-wide beam" certifies little, the
+   label changes too ("elite" lifetime: a line counts only while it is among the best 1000 of its layer; a violation = ranked below
+   1000 now, among the best 1000 again 32+ layers on). Three 4,000-step updates of v23d see the same random batches and differ only in
+   file weights: v25a one more standard round, v25w the wide elite teacher, v25m both at half dose each.
+   Claude's sandbox findings before the job (CPU, v23d, 6x6 unless said; not rerun here):
+   a. Elite against plain lifetimes, 4x teacher (16 boards, W=400 against 100, --long 32): 29.4 of 400 positions per layer alive 32+
+      layers later, 9.0 of them below the cutoff (30.5%); among the best 100 again 32+ layers on: 23.6, 6.9 below the cutoff. About
+      three quarters of the standard violations are also elite ones.
+   b. 16x teacher (4 boards, W=1600 against 100): alive 32+ layers later 107.1 of 1,593 per layer, 69.7 below the cutoff (65.1%);
+      among the best 100 again 32+ layers on: 54.3, 32.1 below the cutoff (59.2%). So 4.7x as many elite violations per layer as the
+      4x teacher finds (32.1 vs 6.9), and most plain violations at this width are not elite (32.1 of 69.7). Rank of the sampled elite
+      violations: median 338, 41% at rank 400 or worse (outside a 4x beam), 14% at 800 or worse. Of the best-100 stratum, 22% are elite
+      later; of the random below-cutoff stratum, 0.4%.
+   c. Ruled out, re-solving the tail of a found path (40 boards, W=100; from 25 / 50 / 75% of the current path, same W): -0.67% at
+      2.31x the time; plain W=250: -1.02% at 2.10x.
+   d. Ruled out for now, updating a copy of the net on one board's own beam and searching that board again (3 rounds of 120 steps; a
+      round costs a search plus the update). Labels from the same beam (W=100, 4 boards): 186/187/181/170 -> best of the rounds
+      186/185/181/168 (-0.55%). Labels from a 4x beam's violations (W=400 against 100, 5 boards): 186/183/177/166/177 -> best
+      184/177/177/166/177 (-0.90%) for about six searches' worth of CPU time. Width alone buys about -1% per 2.5x here (c). No better
+      than width at equal time on this evidence; it may still matter where width runs out of memory.
+   e. Fit of wl_8x8 alone, 600 steps: v16s (ch 32) held-out pairs 0.494 -> 0.611 (train 0.645); v15a (ch 64) 0.646 -> 0.691 (train
+      0.726), yet agreement with real outcomes after the update is the same for both (about 0.20 on held-out wlo_8x8). More capacity
+      fits lifetimes better without ranking real outcomes better.
+   Tests first: all fourteen test files "all passed" (`train/data/v25/tests.log`, 03:09-03:14).
+   Step 0, where the time goes (`prof_beam.py`, v23d, --amp, cuda; report only), as printed:
+   8x8, 100 boards (wl2_boards_8x8) in one batch, W=1000: 100/100 solved, mean 432.6 moves, 143.3 s (1.43 s/board with timers),
+   114,814,203 positions scored: net: features 10.04 s 7.0%; net: the rest 126.19 s 88.1%; expand 2.71 s 1.9%; seen 1.33 s 0.9%;
+   endings 0.40 s 0.3%; everything else 2.60 s 1.8%.
+   10x10, 50 boards (wl2_boards_10x10), W=1000: 50/50 solved, mean 849.1 moves, 228.5 s (4.57 s/board), 117,435,302 positions scored:
+   net: features 14.31 s 6.3%; net: the rest 206.64 s 90.4%; expand 2.50 s 1.1%; seen 1.09 s 0.5%; endings 0.34 s 0.2%; everything
+   else 3.58 s 1.6%.
+   8x8, 25 boards (wl2_boards_8x8), W=4000: 25/25 solved, mean 426.1 moves, 138.5 s (5.54 s/board), 112,427,101 positions scored:
+   net: features 9.79 s 7.1%; net: the rest 124.02 s 89.5%; expand 1.27 s 0.9%; seen 1.28 s 0.9%; endings 0.17 s 0.1%; everything
+   else 1.97 s 1.4%.
+   So the net takes 95-97% of search time (features 6-7%); everything the search itself does is 3-5%.
+   Builds: all `layers.py build ... --model train/models/v23d.pt --amp --blend 0 --teacher life --life 64 --life-scale 8 --every 8
+   --m 128 --narrow 1000 --long 32`, plus `--W 4000` (wl3 / wls2) or `--W 16000 --elite` (we; no build needed --batch). Training boards
+   from `gen_data boards` with new seed prefixes 62, 63, 64; every file COUNT distinct, no repeats against 172-183 other board files.
+   Step 1, go / no-go A on wl3_8x8 (100 boards, seed 6208000000000), as printed:
+   "wide beam W=4000 against a narrow cutoff of 1000: 5,725 recorded layers, 4,833 used (wider than the cutoff, at least 32 layers
+   before the board's last); positions per layer 3977, alive >= 32 layers later 206.6, of those ranked below the cutoff (violations)
+   56.3 (27.2%); records with all 32 violations: 80.4%" / "lifetimes (cap 64): >= 1: 89.6%, >= 4: 73.5%, >= 8: 59.2%, >= 16: 43.1%,
+   >= 32: 30.7%, >= 64: 7.5%; median 11" / "8x8: 100 boards (100 solved) -> 4,833 records x 128; teacher spread within a record: mean
+   8.0, median 8.0 moves; wall 517s".
+   `rollout --W 128 --records 300 --sub 32 --seed 0`: 300 records x 32 (98 boards), 9,600 / 9,600 solved; outcome mean 232.2, spread
+   within a record sd 5.60, max - min 24.9; 114 ms per rollout, 18.2 min. `viol-check wl3o_8x8.npz` (outcome - record mean):
+   violations -1.90 (2,349 positions); top short-lived +1.09 (1,636); top all +0.16 (4,808); top long-lived -2.03 (820); below not
+   long-lived +1.51 (2,443); violations elite later -2.30 (1,646); violations never elite -0.97 (703); top elite later -2.06 (629);
+   top not elite later +0.50 (4,179).
+   | records | against | n | mean | s.e. | share < 0 |
+   |---|---|---|---|---|---|
+   | all | top, short-lived | 297 | -3.14 | 0.23 | 0.808 |
+   | all | top, all | 298 | -2.19 | 0.17 | 0.822 |
+   | first third | top, short-lived | 58 | -2.98 | 0.61 | 0.776 |
+   | first third | top, all | 58 | -2.19 | 0.46 | 0.776 |
+   | middle third | top, short-lived | 75 | -2.82 | 0.45 | 0.747 |
+   | middle third | top, all | 75 | -2.06 | 0.35 | 0.787 |
+   | last third | top, short-lived | 164 | -3.34 | 0.29 | 0.848 |
+   | last third | top, all | 165 | -2.24 | 0.20 | 0.855 |
+   Split lines (elite later = its line is among the best 1000 again 32+ layers on): violations elite later minus never elite: 263
+   records, mean -1.35, s.e. 0.29, share < 0 0.654. Top elite later minus top not elite later: 261, -2.60, 0.28, 0.778. Elite
+   violations minus top all: 292, -2.52, 0.20, 0.822. Never-elite violations minus top all: 269, -1.10, 0.24, 0.628.
+   GO-A: 56.3 >= 16 violations per layer; "all" / "top, all" -2.19 <= -1.0 and -2.19 + 2 x 0.17 = -1.85 < 0 (items 21 / 27: -2.11,
+   -2.05). The never-elite violations are not as good as the elite ones (-1.35 between them, s.e. 0.29), but still better than the top
+   (-1.10 vs top all); 70% of this file's violations (1,646 of 2,349 sampled) are elite later.
+   Step 2, go / no-go W on we_8x8 (30 boards, seed 6408000000000), as printed:
+   "wide beam W=16000 against a narrow cutoff of 1000: 1,656 recorded layers, 1,425 used (wider than the cutoff, at least 32 layers
+   before the board's last); positions per layer 15730, among the best 1000 >= 32 layers later 357.8, of those ranked below the cutoff
+   (violations) 203.2 (56.8%); records with all 32 violations: 95.6%" / "lifetimes (cap 64): >= 1: 65.7%, >= 4: 56.2%, >= 8: 49.0%,
+   >= 16: 40.5%, >= 32: 32.1%, >= 64: 9.7%; median 7" / "8x8: 30 boards (30 solved) -> 1,425 records x 128; teacher spread within a
+   record: mean 8.0, median 8.0 moves; wall 596s".
+   Rollout as in step 1: 300 records x 32 (30 boards), 9,600 / 9,600 solved; outcome mean 233.2, sd 5.54, max - min 24.7; 115 ms per
+   rollout, 18.3 min. `viol-check weo_8x8.npz`: violations -1.92 (2,335); top short-lived +0.83 (2,526); top all -0.08 (4,854); top
+   long-lived -2.53 (769); below not long-lived +2.03 (2,411) (an elite file: no elite split lines; its lifetimes are elite ones).
+   | records | against | n | mean | s.e. | share < 0 |
+   |---|---|---|---|---|---|
+   | all | top, short-lived | 295 | -2.88 | 0.20 | 0.834 |
+   | all | top, all | 295 | -1.93 | 0.18 | 0.803 |
+   | first third | top, short-lived | 81 | -1.66 | 0.46 | 0.654 |
+   | first third | top, all | 81 | -1.05 | 0.41 | 0.667 |
+   | middle third | top, short-lived | 104 | -2.89 | 0.37 | 0.856 |
+   | middle third | top, all | 104 | -1.96 | 0.35 | 0.798 |
+   | last third | top, short-lived | 110 | -3.78 | 0.22 | 0.945 |
+   | last third | top, all | 110 | -2.56 | 0.20 | 0.909 |
+   Ranks of the stratum-1 positions (sampled elite violations), 43,945: percentiles 10/25/50/75/90 1273 / 1798 / 3167 / 5819 / 9117;
+   share at rank >= 4000 (outside a W=4000 beam) 0.403.
+   GO-W: 203.2 >= 16 per layer; -1.93 <= -1.0 and -1.93 + 2 x 0.18 = -1.57 < 0. The wide teacher finds 3.6x as many violations per
+   layer as the standard one (203.2 vs 56.3), 40% of them outside a W=4000 beam, and in real play they are about as good (-1.93 vs
+   -2.19 against the top).
+   The other ten builds (summary lines; "layers recorded / used; positions per layer, alive (or elite) >= 32 later, violations
+   (share); records with all 32 violations; records; wall"; full lines in `train/data/v25/sets.out`):
+   wl3_9x9 (100 boards, 6209000000000): 8,150 / 7,107; 3987, 195.9, 52.8 (26.9%); 78.7%; 7,107 records; median life 11; wall 1023s.
+   wl3_10x10 (100, 6210000000000): 11,350 / 9,986; 3993, 187.3, 49.9 (26.7%); 72.2%; 9,986 records; median 11; wall 1635s.
+   wls2_5x5 (240, 6305000000000): 3,375 / 1,957; 3722, 272.9, 77.6 (28.4%); 76.6%; 1,957 records; median 11; spread 7.9; wall 124s.
+   wls2_6x6 (160, 6306000000000): 3,980 / 2,809; 3898, 237.0, 66.1 (27.9%); 82.3%; 2,809 records; median 11; spread 7.9; wall 187s.
+   wls2_7x7 (120, 6307000000000): 4,650 / 3,696; 3955, 220.8, 60.8 (27.5%); 83.5%; 3,696 records; median 12; wall 337s.
+   we_9x9 (25, 6409000000000): 1,975 / 1,761; 15835, 350.2, 196.4 (56.1%); 96.7%; 1,761 records; median 7; wall 1032s.
+   we_10x10 (20, 6410000000000): 2,168 / 1,978; 15877, 323.6, 179.9 (55.6%); 97.2%; 1,978 records; median 7; wall 1317s.
+   we_5x5 (150, 6405000000000): 2,004 / 1,197; 14468, 574.6, 334.2 (58.2%); 86.9%; 1,197 records; median 6; wall 274s.
+   we_6x6 (100, 6406000000000): 2,358 / 1,770; 15216, 429.2, 247.4 (57.7%); 90.9%; 1,770 records; median 6; wall 438s.
+   we_7x7 (60, 6407000000000): 2,238 / 1,846; 15573, 376.4, 214.5 (57.0%); 93.8%; 1,846 records; median 7; wall 655s.
+   (Teacher spread mean 8.0, median 8.0 everywhere unless said; every board solved.) Rank percentiles 10/25/50/75/90, share >= 4000:
+   we_9x9 (55,053 positions) 1276 / 1789 / 3148 / 5757 / 9173, 0.398; we_10x10 (62,099) 1267 / 1790 / 3140 / 5792 / 9155, 0.395;
+   we_5x5 (33,890) 1232 / 1698 / 2938 / 5473 / 8732, 0.371; we_6x6 (52,482) 1263 / 1778 / 3116 / 5708 / 9090, 0.391; we_7x7 (56,278)
+   1273 / 1795 / 3143 / 5726 / 9121, 0.396.
+   Total build wall time: standard sets (wl3 8/9/10, wls2 5/6/7; 620 boards) 3,823 s (63.7 min); wide sets (we 5-10; 385 boards)
+   4,312 s (71.9 min), 1.13x. Records: standard 4,833 / 7,107 / 9,986 / 1,957 / 2,809 / 3,696 (30,388); wide 1,425 / 1,761 / 1,978 /
+   1,197 / 1,770 / 1,846 (9,977; 8x8 / 9x9 / 10x10 / 5x5 / 6x6 / 7x7 order as built).
+   Step 3, updates: `train/data/v25_train.sh` = the v23d command (v23_train.sh v23d: v22_ft.py, --steps 4000 --lr 2e-4) with
+   `--init train/models/v23d.pt`, wl_* @0.25, wl2_* @0.25, wls_* @0.5, and twelve files appended: wl3_8/9/10, wls2_5/6/7 @A, we_5-10 @E.
+   v25a A=0.5 E=0; v25w A=0 E=0.5; v25m A=0.25 E=0.25. Every log has "init: weights of train/models/v23d.pt (sha256 3966ca6ea43ab0f8)"
+   as its first line after data loading. Training 36.3 / 33.3 / 33.5 min. Losses 2000 -> 4000 (teacher; layers total; wl3_8x8;
+   wls2_7x7; we_8x8; we_10x10): v25a 0.2936 -> 0.2968; 8.525 -> 8.350; 0.699 -> 0.646; 0.704 -> 0.655; 0.800 -> 0.775; 0.789 -> 0.769.
+   v25w 0.3020 -> 0.3074; 8.372 -> 8.133; 0.741 -> 0.724; 0.735 -> 0.716; 0.676 -> 0.580; 0.638 -> 0.538.
+   v25m 0.2989 -> 0.3038; 8.336 -> 8.043; 0.709 -> 0.666; 0.710 -> 0.669; 0.713 -> 0.633; 0.678 -> 0.594.
+   At step 4000 (`v25_report.py`, output in `train/data/v25/report.out`; v23d from `train.py --eval-only` with v25m's arguments):
+   | File (held-out / train layer_pairs; teacher files grand / child) | v23d | v25a | v25w | v25m |
+   |---|---|---|---|---|
+   | lay_8x8 | 0.970 / 0.970 | 0.970 / 0.970 | 0.968 / 0.968 | 0.969 / 0.969 |
+   | life_5x5 | 0.856 / 0.863 | 0.857 / 0.864 | 0.851 / 0.858 | 0.856 / 0.862 |
+   | life_6x6 | 0.851 / 0.854 | 0.852 / 0.853 | 0.844 / 0.846 | 0.850 / 0.851 |
+   | life_7x7 | 0.844 / 0.853 | 0.843 / 0.849 | 0.835 / 0.841 | 0.840 / 0.847 |
+   | life_8x8 | 0.811 / 0.821 | 0.809 / 0.819 | 0.802 / 0.810 | 0.808 / 0.817 |
+   | life_9x9 | 0.805 / 0.817 | 0.804 / 0.814 | 0.797 / 0.803 | 0.802 / 0.810 |
+   | life_10x10 | 0.806 / 0.816 | 0.802 / 0.809 | 0.794 / 0.802 | 0.800 / 0.807 |
+   | wl_8x8 | 0.642 / 0.663 | 0.660 / 0.677 | 0.654 / 0.668 | 0.661 / 0.677 |
+   | wl_9x9 | 0.641 / 0.665 | 0.661 / 0.676 | 0.650 / 0.671 | 0.662 / 0.677 |
+   | wl_10x10 | 0.655 / 0.673 | 0.667 / 0.679 | 0.660 / 0.672 | 0.668 / 0.679 |
+   | wl2_8x8 | 0.587 / 0.613 | 0.616 / 0.639 | 0.609 / 0.638 | 0.621 / 0.645 |
+   | wl2_9x9 | 0.585 / 0.615 | 0.618 / 0.638 | 0.614 / 0.635 | 0.621 / 0.643 |
+   | wl2_10x10 | 0.578 / 0.616 | 0.605 / 0.637 | 0.604 / 0.635 | 0.611 / 0.641 |
+   | wls_5x5 | 0.621 / 0.637 | 0.638 / 0.653 | 0.643 / 0.656 | 0.645 / 0.659 |
+   | wls_6x6 | 0.612 / 0.638 | 0.634 / 0.655 | 0.638 / 0.658 | 0.640 / 0.661 |
+   | wls_7x7 | 0.607 / 0.639 | 0.633 / 0.655 | 0.632 / 0.657 | 0.638 / 0.663 |
+   | wl3_8x8 | 0.491 / 0.491 | 0.559 / 0.629 | 0.563 / 0.564 | 0.570 / 0.612 |
+   | wl3_9x9 | 0.487 / 0.488 | 0.560 / 0.631 | 0.557 / 0.566 | 0.565 / 0.614 |
+   | wl3_10x10 | 0.490 / 0.485 | 0.572 / 0.629 | 0.575 / 0.565 | 0.583 / 0.611 |
+   | wls2_5x5 | 0.526 / 0.529 | 0.574 / 0.602 | 0.573 / 0.575 | 0.579 / 0.595 |
+   | wls2_6x6 | 0.510 / 0.507 | 0.569 / 0.605 | 0.572 / 0.570 | 0.576 / 0.597 |
+   | wls2_7x7 | 0.499 / 0.498 | 0.570 / 0.620 | 0.572 / 0.571 | 0.579 / 0.607 |
+   | we_5x5 | 0.539 / 0.539 | 0.569 / 0.569 | 0.567 / 0.601 | 0.571 / 0.589 |
+   | we_6x6 | 0.510 / 0.505 | 0.550 / 0.547 | 0.561 / 0.603 | 0.560 / 0.582 |
+   | we_7x7 | 0.490 / 0.489 | 0.547 / 0.544 | 0.551 / 0.641 | 0.557 / 0.606 |
+   | we_8x8 | 0.482 / 0.486 | 0.540 / 0.539 | 0.551 / 0.692 | 0.554 / 0.646 |
+   | we_9x9 | 0.479 / 0.482 | 0.546 / 0.546 | 0.550 / 0.712 | 0.555 / 0.667 |
+   | we_10x10 | 0.466 / 0.475 | 0.542 / 0.543 | 0.549 / 0.724 | 0.556 / 0.678 |
+   | exact4 4x4 | 0.913 / 0.931 | 0.914 / 0.936 | 0.910 / 0.931 | 0.912 / 0.935 |
+   | dca 5x5 | 0.881 / 0.916 | 0.888 / 0.920 | 0.881 / 0.917 | 0.886 / 0.919 |
+   | dca 6x6 | 0.900 / 0.914 | 0.903 / 0.920 | 0.899 / 0.915 | 0.901 / 0.917 |
+   | dca 7x7 | 0.873 / 0.870 | 0.869 / 0.874 | 0.869 / 0.869 | 0.869 / 0.871 |
+   | op2 6x6 | 0.902 / 0.913 | 0.904 / 0.915 | 0.899 / 0.912 | 0.903 / 0.916 |
+   | op2 7x7 | 0.857 / 0.870 | 0.859 / 0.874 | 0.854 / 0.871 | 0.857 / 0.872 |
+   | op3 6x6 | 0.890 / 0.912 | 0.890 / 0.910 | 0.886 / 0.908 | 0.889 / 0.909 |
+   | op3 7x7 | 0.835 / 0.873 | 0.840 / 0.871 | 0.835 / 0.865 | 0.837 / 0.866 |
+   | dca 8x8 | 0.915 / 0.924 | 0.915 / 0.921 | 0.915 / 0.920 | 0.915 / 0.920 |
+   | op 8x8 | 0.915 / 0.883 | 0.916 / 0.883 | 0.915 / 0.886 | 0.915 / 0.885 |
+   | op2 8x8 | 0.910 / 0.912 | 0.909 / 0.918 | 0.906 / 0.913 | 0.907 / 0.915 |
+   | ensemble 10x10 | 0.797 / 0.806 | 0.796 / 0.803 | 0.794 / 0.800 | 0.796 / 0.801 |
+   Check (an arm whose grand_pairs on any teacher file is more than 0.03 below v23d's is damaged): lowest change v25a -0.0034 (dca
+   7x7), v25w -0.0046 (op2 8x8), v25m -0.0036 (op2 8x8) -> none damaged; all three go to the gate. Both kinds of new file are learned
+   (held-out 0.47-0.54 -> 0.54-0.58), and each arm also moves the other kind's held-out pairs almost as far (v25a on we_*: 0.54-0.57;
+   v25w on wl3 / wls2: 0.56-0.58); the wide sets are fitted far above held-out (we_10x10 train 0.724 vs held-out 0.549 in v25w: 20-30
+   boards per size, memorised).
+   Step 4, pilot (`v25_dev.py pilot --arms v25a,v25w,v25m --compare v25w:v25a,v25m:v25a,v25m:v25w`, no --control; 100 fresh boards
+   per size, seed prefix 60, W=1000, K=12, --amp --blend 0; 08:02-09:07, 65 min). Every run 100/100 solved and verified; independent
+   replay (`v25_replay.py pilot`) 2,400 / 2,400 valid, means match. Mean moves (s/board):
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v23d | 101.55 (0.203) | 179.96 (0.364) | 289.81 (0.785) | 431.50 (1.364) | 611.06 (2.630) | 846.00 (4.162) |
+   | v25a | 101.51 (0.202) | 179.82 (0.365) | 289.63 (0.790) | 431.56 (1.365) | 610.92 (2.637) | 843.12 (4.202) |
+   | v25w | 101.57 (0.202) | 179.74 (0.364) | 289.73 (0.786) | 431.78 (1.366) | 611.00 (2.645) | 843.70 (4.220) |
+   | v25m | 101.55 (0.202) | 179.76 (0.368) | 289.45 (0.784) | 431.30 (1.366) | 610.10 (2.638) | 842.94 (4.214) |
+   Printed (5x5 / 6x6 / 7x7 / 8x8 / 9x9 / 10x10 %, short/equal/long; then the summary line):
+   v25a vs v23d: -0.039 (4/94/2) / -0.078 (18/70/12) / -0.062 (31/38/31) / +0.014 (39/20/41) / -0.023 (41/7/52) / -0.340 (56/5/39);
+   "5-10 mean of sizes -0.088% (95% paired bootstrap -0.177 to +0.003%); 8-10 pooled -0.157% (-0.331 to +0.015%); time 1.006x";
+   "v25a: misses the pilot rule".
+   v25w vs v23d: +0.020 (5/89/6) / -0.122 (23/63/14) / -0.028 (33/35/32) / +0.065 (46/15/39) / -0.010 (43/11/46) / -0.272 (54/6/40);
+   "5-10 mean of sizes -0.058% (95% paired bootstrap -0.151 to +0.040%); 8-10 pooled -0.110% (-0.270 to +0.056%); time 1.008x";
+   "v25w: misses the pilot rule".
+   v25m vs v23d: +0.000 (3/94/3) / -0.111 (20/66/14) / -0.124 (37/33/30) / -0.046 (43/20/37) / -0.157 (48/13/39) / -0.362 (57/6/37);
+   "5-10 mean of sizes -0.133% (95% paired bootstrap -0.222 to -0.044%); 8-10 pooled -0.223% (-0.388 to -0.061%); time 1.007x";
+   "v25m: misses the pilot rule".
+   Report only: v25w vs v25a: +0.059 (5/87/8) / -0.044 (18/67/15) / +0.035 (30/36/34) / +0.051 (41/14/45) / +0.013 (45/8/47) / +0.069
+   (44/9/47); mean +0.030% (-0.067 to +0.129); 8-10 pooled +0.047% (-0.135 to +0.231); time 1.002x.
+   v25m vs v25a: +0.039 (0/98/2) / -0.033 (12/76/12) / -0.062 (28/43/29) / -0.060 (43/17/40) / -0.134 (41/11/48) / -0.021 (47/13/40);
+   mean -0.045% (-0.130 to +0.041); 8-10 pooled -0.067% (-0.228 to +0.094); time 1.001x.
+   v25m vs v25w: -0.020 (6/89/5) / +0.011 (8/81/11) / -0.097 (32/40/28) / -0.111 (42/26/32) / -0.147 (47/10/43) / -0.090 (51/6/43);
+   mean -0.076% (-0.170 to +0.016); 8-10 pooled -0.113% (-0.293 to +0.067); time 0.999x.
+   "No pass. Keep v23d." (the script exits 1 there by design). Step 5 (full gate) not run.
+   Elapsed: tests 03:09-03:14; profiles 03:14-03:23 (9 min); go / no-go A 03:23-03:50 (27 min); go / no-go W 03:50-04:19 (29 min);
+   ten more builds 04:19-06:17 (118 min); three updates + eval 06:17-08:02 (105 min); pilot 65 min; total about 6 h 10 min.
+   Untested: no control arm this time (items 23 and 27 found 4,000 more steps on old files worth -0.03% and +0.004%); one lr and step
+   count; one seed per arm; only 20-30 boards per size behind the wide sets at 8x8-10x10 (60-150 at 5x5-7x7), so they are memorised
+   (train pairs 0.69-0.72 vs held-out 0.55); --narrow 1000 and --long 32 only; very wide searches (W=16000) and the report sets.
+   Result: NOT ADOPTED; v23d stays the best net. No arm met the pilot rule (mean of sizes <= -0.15%): v25m came closest at -0.133%
+   (interval -0.22 to -0.04, the only one below zero; 8-10 pooled -0.22%), v25a -0.088%, v25w -0.058%. Answers from the comparison
+   lines: (1) the wide elite teacher did NOT beat one more standard round at similar build time: v25w vs v25a +0.03% (-0.07 to
+   +0.13), 8-10 +0.05%, with 71.9 vs 63.7 min of builds (1.13x). The wide sets carry 3.6x as many violations per layer, 40% of them
+   outside a W=4000 beam, about as good in real play (-1.93 vs -2.19), yet with 20-30 boards per size they are fitted (train 0.69-0.72)
+   rather than generalised (held-out 0.55, the same as v25a reaches on them without training on them). (2) Mixing helps a little at
+   most: v25m vs v25a -0.045% (-0.13 to +0.04), vs v25w -0.076% (-0.17 to +0.02), both intervals across zero. The third violation round
+   is worth about a third of the second (best arm -0.13% vs item 27's -0.39% on its pilot), as the second was about a third of the
+   first (items 23 and 27). The profile says the net is 95-97% of search time, so any further gain at equal time has to come from the net.

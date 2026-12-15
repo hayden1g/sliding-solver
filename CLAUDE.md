@@ -34,12 +34,16 @@ each), following `AGENTS.md`.
   Smoke test and throughput benchmark: `python train/gpu_check.py`.
 
 
-## Current state (Dec 14 2026)
+## Current state (Dec 15 2026)
 - Best net: **v23d** (item 27, Dec 14): v22f2 + 4,000 steps of the same recipe (`train/data/v23_train.sh`, local) with v22f2's own
   W=4000 violation sets `wl2_8x8/9x9/10x10@0.5`, first-round sets at 5x5-7x7 `wls_*@1`, the old wl files at 0.5. Full gate on fresh dev
   boards vs v22f2: -0.35% mean of sizes at W=1000 and at W=2500 (W=1000: -0.28 / -0.35 / -0.60 / -0.26 / -0.22 / -0.38% at 5x5 ...
   10x10), 0.99x time; matched control (more of the same) level. Small sets helped 6x6/7x7, own-beam sets helped 8-10. One seed.
   web/ runs v23d since Dec 14 (item 28); README report-only numbers are v23d (item 29).
+- v25 (item 30, Dec 15): a third violation round on v23d, NOT ADOPTED. Three matched 4,000-step updates: one more standard W=4000
+  round (v25a), a W=16000 teacher with elite lifetimes (v25w; 3.6x the violations per layer, 40% outside a W=4000 beam), both at half
+  dose (v25m). Pilot vs v23d, mean of sizes: -0.09 / -0.06 / -0.13% (rule -0.15%); v25w vs v25a +0.03%. Each round is worth about a
+  third of the one before (-0.96, -0.35, ~-0.13%). The net is 95-97% of search time (prof_beam.py).
 - Previous best: **v22f2** (item 23, Dec 13-14): v16s + 4,000 steps of its own recipe (`train/v22_ft.py --init v16s.pt --steps 4000
   --lr 2e-4`) with the wide-beam violation sets `wl_8x8/9x9/10x10.npz@1` added (positions v16s's W=4000 beam ranks below 1000 yet
   keeps alive 32+ layers). Passed the predeclared full gate on fresh dev boards: vs v16s -0.96% pooled at 8-10, W=1000 (-0.55 / -0.56 /

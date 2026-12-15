@@ -95,10 +95,13 @@ def score_all(S, cells, bs=16384):
     return torch.cat(out)
 
 
-def lifetimes(links, cap):
+def lifetimes(links, cap, top=0):
     """links: Searcher.links of one solve_batch. Returns, per layer, an int tensor: for each kept position the number
     of later layers in which it still has a descendant in the beam, capped at cap; positions with a descendant in
-    their board's last layer (the search ended, they were never dropped) get cap."""
+    their board's last layer (the search ended, they were never dropped) get cap.
+    top > 0 ("elite" lifetimes): a descendant counts only in a layer where it is ranked within the best `top` of its
+    board (a layer is stored best score first), and the position's own layer counts the same way: the number of layers
+    to the last one in which its line is still among the best `top`; 0 when it never is (or is only now)."""
     L = len(links)
     if L == 0:
         return []
@@ -106,17 +109,26 @@ def lifetimes(links, cap):
     last = torch.zeros(B, dtype=torch.long)
     for d, (_, _, b) in enumerate(links):
         last[torch.unique(b.long())] = d
+
+    def start(d):   # where a position's own layer puts it: d, or -1 when it is not among its board's best `top`
+        b = links[d][2].long()
+        if not top:
+            return torch.full((len(b),), d, dtype=torch.long)
+        cnt = torch.bincount(b, minlength=B)
+        rank = torch.arange(len(b)) - (torch.cumsum(cnt, 0) - cnt)[b]
+        return torch.where(rank < top, d, -1)
+
     reach = [None] * L
-    reach[L - 1] = torch.full((len(links[L - 1][2]),), L - 1, dtype=torch.long)
+    reach[L - 1] = start(L - 1)
     for d in range(L - 2, -1, -1):
-        r = torch.full((len(links[d][2]),), d, dtype=torch.long)
+        r = start(d)
         par, child, _ = links[d + 1]
         if len(par):
             r.scatter_reduce_(0, par.long(), reach[d + 1][child.long()], reduce="amax", include_self=True)
         reach[d] = r
     out = []
     for d in range(L):
-        life = (reach[d] - d).clamp(max=cap)
+        life = (reach[d] - d).clamp(min=0, max=cap)
         out.append(torch.where(reach[d] >= last[links[d][2].long()], torch.full_like(life, cap), life))
     return out
 
@@ -187,9 +199,18 @@ def build(a):
         sys.exit("--teacher life needs --life DELTA")
     if a.narrow and not a.life:
         sys.exit("--narrow needs --life DELTA")
+    if (a.elite or a.elite_out) and not a.narrow:
+        sys.exit("--elite / --elite-out need --narrow")
+    if a.elite and a.elite_out:
+        sys.exit("--elite-out writes an elite file beside the standard one: not with --elite")
+    if a.elite_out and a.teacher != "life":
+        sys.exit("--elite-out needs --teacher life")
     long = a.long or a.life
     st = dict(layers=0, records=0, kept=0, long=0, viol=0, full=0)
-    Rk, Kd = [], []
+    Rk, Kd, La, Le = [], [], [], []
+    # --elite-out: a second file from the same beams, strata and labels from elite lifetimes, its own random stream
+    E = dict(C=[], Bd=[], Dp=[], Lf=[], La=[], Rk=[], Kd=[], rng=np.random.default_rng(a.seed + 1),
+             st=dict(layers=0, records=0, kept=0, long=0, viol=0, full=0)) if a.elite_out else None
     S2 = None
     if a.model2:
         S2 = bg.Searcher(n, dev, [get(a.model2)], "net", a.K, amp=False, blend=0.0, chunk=a.chunk)
@@ -207,7 +228,9 @@ def build(a):
         ta, S.tops = S.tops, []
         life = None
         if a.life:
-            life = lifetimes(S.links, a.life)
+            plain = lifetimes(S.links, a.life)
+            elite = lifetimes(S.links, a.life, a.narrow) if a.narrow else None
+            life = elite if a.elite else plain   # the lifetimes that make the strata and the labels
             lastd = {}                       # each board's last layer (0-based), for --narrow
             for d_, (_, _, b_) in enumerate(S.links):
                 for x in torch.unique(b_).tolist():
@@ -232,15 +255,25 @@ def build(a):
                         # a layer within `long` of the board's last has no real lifetimes of that length yet (lines
                         # alive when the search ends count as the cap): no violations can be told there
                         st["layers"] += 1
+                        if E is not None:
+                            E["st"]["layers"] += 1
                         if d + long > lastd.get(j, -1):
                             continue
                         got = strata(rng, life[d][rows].numpy(), a.narrow, long, a.m, st)
-                        if got is None:
-                            continue
-                        Rk.append(got[0].astype(np.int32)); Kd.append(got[1])
-                        rows = rows[torch.from_numpy(got[0])]
-                        C.append(ea[1][rows].numpy()); Sr.append(np.zeros(a.m, np.uint8)); Bd.append(i); Dp.append(d + 1)
-                        Lf.append(life[d][rows].numpy().astype(np.int16))
+                        if got is not None:
+                            Rk.append(got[0].astype(np.int32)); Kd.append(got[1])
+                            r = rows[torch.from_numpy(got[0])]
+                            C.append(ea[1][r].numpy()); Sr.append(np.zeros(a.m, np.uint8)); Bd.append(i); Dp.append(d + 1)
+                            Lf.append(life[d][r].numpy().astype(np.int16))
+                            La.append(plain[d][r].numpy().astype(np.int16)); Le.append(elite[d][r].numpy().astype(np.int16))
+                        if E is not None:
+                            got = strata(E["rng"], elite[d][rows].numpy(), a.narrow, long, a.m, E["st"])
+                            if got is not None:
+                                r = rows[torch.from_numpy(got[0])]
+                                E["Rk"].append(got[0].astype(np.int32)); E["Kd"].append(got[1])
+                                E["C"].append(ea[1][r].numpy()); E["Bd"].append(i); E["Dp"].append(d + 1)
+                                E["Lf"].append(elite[d][r].numpy().astype(np.int16))
+                                E["La"].append(plain[d][r].numpy().astype(np.int16))
                         continue
                     if len(rows) < a.m:
                         continue
@@ -273,14 +306,33 @@ def build(a):
                         model2=a.model2 or "", teacher=a.teacher, W=np.int32(a.W), W2=np.int32(a.W2 if S2 else 0),
                         every=np.int32(a.every), blend=np.float32(a.blend), agg=a.agg,
                         **(dict(rank=np.array(Rk, np.int32), stratum=np.array(Kd, np.uint8), narrow=np.int32(a.narrow),
-                                long=np.int32(long)) if a.narrow else {}))
-    if a.narrow:
+                                long=np.int32(long), life_all=np.array(La, np.int16), life_elite=np.array(Le, np.int16),
+                                elite=np.int32(bool(a.elite))) if a.narrow else {}))
+
+    def summary(st, what):
         print(f"wide beam W={a.W} against a narrow cutoff of {a.narrow}: {st['layers']:,} recorded layers, {st['records']:,} "
               f"used (wider than the cutoff, at least {long} layers before the board's last); positions per layer "
-              f"{st['kept'] / max(1, st['records']):.0f}, alive >= {long} layers later "
+              f"{st['kept'] / max(1, st['records']):.0f}, {what} >= {long} layers later "
               f"{st['long'] / max(1, st['records']):.1f}, of those ranked below the cutoff (violations) "
               f"{st['viol'] / max(1, st['records']):.1f} ({100 * st['viol'] / max(1, st['long']):.1f}%); records with all "
               f"{a.m // 4} violations: {100 * st['full'] / max(1, st['records']):.1f}%")
+
+    if a.narrow:
+        summary(st, f"among the best {a.narrow}" if a.elite else "alive")
+    if E is not None:
+        if not E["C"]:
+            sys.exit(f"no records for {a.elite_out}")
+        el = np.array(E["Lf"], np.int16)
+        np.savez_compressed(a.elite_out, cells=np.array(E["C"], np.uint8), t=-el.astype(np.float32) / a.life_scale,
+                            src=np.zeros((len(el), a.m), np.uint8), life=el, life_cap=np.int32(a.life),
+                            life_scale=np.float32(a.life_scale), board=np.array(E["Bd"], np.int32),
+                            depth=np.array(E["Dp"], np.int32), n=np.int32(n), m=np.int32(a.m), model=a.model, model2="",
+                            teacher=a.teacher, W=np.int32(a.W), W2=np.int32(0), every=np.int32(a.every),
+                            blend=np.float32(a.blend), agg=a.agg, rank=np.array(E["Rk"], np.int32),
+                            stratum=np.array(E["Kd"], np.uint8), narrow=np.int32(a.narrow), long=np.int32(long),
+                            life_all=np.array(E["La"], np.int16), life_elite=el, elite=np.int32(1))
+        print(f"elite file {a.elite_out}: {len(el):,} records x {a.m}; ", end="")
+        summary(E["st"], f"among the best {a.narrow}")
     if a.life:
         print(f"lifetimes (cap {a.life}): " + ", ".join(f">= {k}: {100 * (lf >= k).mean():.1f}%" for k in (1, 4, 8, 16, 32, a.life)
                                                          if k <= a.life) + f"; median {np.median(lf):.0f}")
@@ -394,10 +446,10 @@ def rollout(a):
     extra = {}
     if "t" in z:
         extra["t0"] = pick_(z["t"])
-    for k in ("src", "life", "rank", "stratum"):
+    for k in ("src", "life", "rank", "stratum", "life_all", "life_elite"):
         if k in z and len(z[k]) == R:
             extra[k] = pick_(z[k])
-    for k in ("narrow", "long", "life_cap"):
+    for k in ("narrow", "long", "life_cap", "elite"):
         if k in z:
             extra[k] = z[k]
     np.savez_compressed(a.out, cells=C, t=t, solved=solved, board=z["board"][rec], depth=z["depth"][rec], n=np.int32(n),
@@ -478,6 +530,13 @@ def viol_check(a):
     top = rank < narrow
     groups = {"violations": ~top & (life >= long), "top, short-lived": top & (life <= a.short), "top, all": top,
               "top, long-lived": top & (life >= long), "below, not long-lived": ~top & (life < long)}
+    split = "life_all" in z and "life_elite" in z and not int(z["elite"])
+    if split:   # a standard file that also has elite lifetimes: do the violations' lines get back among the best?
+        la, le = z["life_all"].astype(np.int64), z["life_elite"].astype(np.int64)
+        groups["violations, elite later"] = ~top & (la >= long) & (le >= long)
+        groups["violations, never elite"] = ~top & (la >= long) & (le < long)
+        groups["top, elite later"] = top & (le >= long)
+        groups["top, not elite later"] = top & (le < long)
     ok = np.isfinite(t)
     print(f"{os.path.basename(a.file)}: {t.shape[0]:,} records x {t.shape[1]}, {int(ok.sum()):,} / {ok.size:,} solved, rollouts "
           f"W={int(z['W'])} of {z['model']}; narrow cutoff {narrow}, long-lived = alive >= {long} layers, short-lived = <= "
@@ -511,6 +570,22 @@ def viol_check(a):
             se = dlt.std(ddof=1) / np.sqrt(len(dlt))
             out[name, other] = (dlt.mean(), se)
             print(f"{name:>13s} {other:>18s} {len(dlt):8d} {dlt.mean():+8.2f} {se:6.2f} {np.mean(dlt < 0):10.3f}")
+    if split:
+        print("the same within the violations and within the top (elite later = its line is among the best "
+              f"{narrow} again {long}+ layers on):")
+        for name, x, y in (("violations", "violations, elite later", "violations, never elite"),
+                           ("top", "top, elite later", "top, not elite later"),
+                           ("elite viol. - top", "violations, elite later", "top, all"),
+                           ("other viol. - top", "violations, never elite", "top, all")):
+            dlt = gm(groups[x]) - gm(groups[y])
+            dlt = dlt[np.isfinite(dlt)]
+            if len(dlt) < 2:
+                print(f"{name:>18s}: n/a")
+                continue
+            se = dlt.std(ddof=1) / np.sqrt(len(dlt))
+            out["split", name] = (dlt.mean(), se)
+            print(f"{name:>18s}: {x} minus {y}: {len(dlt)} records, mean {dlt.mean():+.2f}, s.e. {se:.2f}, "
+                  f"share < 0 {np.mean(dlt < 0):.3f}")
     return out
 
 
@@ -532,6 +607,11 @@ def main():
                         "NARROW of each layer, m // 4 violations (ranked below it, alive >= --long layers later), the rest "
                         "uniform from below it (0 = a uniform sample of the layer)")
     p.add_argument("--long", type=int, default=0, help="--narrow: lifetime that makes a violation (0 = the --life cap)")
+    p.add_argument("--elite", action="store_true",
+                   help="--narrow: strata and labels from elite lifetimes (a line counts only while it is among the best "
+                        "NARROW of its layer) instead of plain ones (alive anywhere in the wide beam)")
+    p.add_argument("--elite-out", default="",
+                   help="--narrow: also write this second file from the same beams, as --elite would (own random stream)")
     p.add_argument("--every", type=int, default=8)
     p.add_argument("--m", type=int, default=32)
     p.add_argument("--K", type=int, default=12)

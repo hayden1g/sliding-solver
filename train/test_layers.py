@@ -16,6 +16,9 @@
 11. build --life --narrow: each record is half from the best NARROW of the wide beam's layer (rank = score order),
     up to a quarter violations (below the cutoff, long-lived), the rest from below the cutoff, with the ranks and
     lifetimes of that very layer; without --narrow the file is unchanged; rollout carries rank / stratum; viol-check
+12. elite lifetimes (lifetimes(top=N): a line counts only while among the best N of its layer) against a brute-force
+    walk of the links; build --elite-out leaves the standard file as it was and writes the file --elite would; rollout
+    carries both lifetimes and viol-check splits the violations by them
 """
 import json
 import os
@@ -472,4 +475,95 @@ r = subprocess.run([PY, os.path.join(HERE, "train.py"), "--exact", ex, "--steps"
 assert r.returncode == 0, r.stderr[-3000:]
 assert json.load(open(o.replace(".pt", "_log.json")))[-1]["layers_loss_nw"] > 0
 print(f"11. build --narrow ({Rn} records, {int((km == 1).sum())} violations), rollout with ranks, viol-check, training: ok")
+# 12 --------------------------------------------------------------------------------------------------------------
+# elite lifetimes: brute force over the links of the beam of part 11 (Sn: W=40, cutoff 10, cap 6)
+elin = ly.lifetimes(Sn.links, 6, 10)
+Ln = len(Sn.links)
+rankn = []
+for d in range(Ln):
+    b = Sn.links[d][2].tolist()
+    first = {}
+    for k_, x in enumerate(b):
+        first.setdefault(x, k_)
+    rankn.append([k_ - first[x] for k_, x in enumerate(b)])
+kids = [None] + [{} for _ in range(Ln - 1)]
+for d in range(1, Ln):
+    for p_, c_ in zip(Sn.links[d][0].tolist(), Sn.links[d][1].tolist()):
+        kids[d].setdefault(p_, set()).add(c_)
+checked = differ = 0
+for d in range(0, Ln, 5):
+    b = Sn.links[d][2].tolist()
+    for i in range(0, len(b), 3):
+        cur, reach_all, reach_el = {i}, d, (d if rankn[d][i] < 10 else -1)
+        for e in range(d + 1, Ln):
+            cur = set().union(*[kids[e].get(x, set()) for x in cur]) if cur else set()
+            if not cur:
+                break
+            reach_all = e
+            if any(rankn[e][x] < 10 for x in cur):
+                reach_el = e
+        want_all = 6 if reach_all >= lastn[b[i]] else min(6, reach_all - d)
+        want_el = 6 if reach_el >= lastn[b[i]] else min(6, max(0, reach_el - d))
+        assert int(lifen[d][i]) == want_all and int(elin[d][i]) == want_el, (d, i, want_all, want_el)
+        assert want_el <= want_all
+        checked += 1
+        differ += want_el != want_all
+assert checked > 200 and differ > 20, (checked, differ)
+# build --elite-out: the standard file is the file of part 11 (plus the two lifetimes of each position), the second file
+# is what --elite gives with the next seed
+nw2, el2, el3 = (os.path.join(tmp, x) for x in ("nw2.npz", "el2.npz", "el3.npz"))
+cmd = base[:]; cmd[4] = nw2
+r = subprocess.run(cmd + ["--teacher", "life", "--narrow", "10", "--long", "3", "--elite-out", el2], capture_output=True, text=True)
+assert r.returncode == 0 and "elite file" in r.stdout and "among the best 10 >= 3 layers later" in r.stdout, r.stderr[-3000:]
+z2, ze = np.load(nw2), np.load(el2)
+for k_ in ("cells", "t", "life", "rank", "stratum", "board", "depth"):
+    assert np.array_equal(z2[k_], zn[k_]), k_
+assert np.array_equal(z2["life_all"], z2["life"]) and (z2["life_elite"] <= z2["life_all"]).all() and int(z2["elite"]) == 0
+assert int(ze["elite"]) == 1 and np.array_equal(ze["life"], ze["life_elite"]) and (ze["life"] <= ze["life_all"]).all()
+assert np.allclose(ze["t"], -ze["life"] / 4.0) and ze["cells"].shape[1:] == (8, N) and len(ze["cells"]) > 20
+ek, er = ze["stratum"], ze["rank"]
+assert ((ek == 0).sum(1) == 4).all() and (er[ek == 0] < 10).all() and (er[ek > 0] >= 10).all() and (ek == 1).sum() > 5
+assert (ze["life"][ek == 1] >= 3).all()         # (stratum 2 may hold more of them when a layer has over m // 4)
+for i in range(len(ze["cells"])):                      # positions, plain and elite lifetimes are that layer's
+    ids, lay = Sn.tops[ze["depth"][i] - 1]
+    rows = (ids == int(ze["board"][i])).nonzero(as_tuple=True)[0][torch.from_numpy(er[i]).long()]
+    assert (lay[rows].numpy() == ze["cells"][i]).all()
+    assert (elin[ze["depth"][i] - 1][rows].numpy() == ze["life"][i]).all()
+    assert (lifen[ze["depth"][i] - 1][rows].numpy() == ze["life_all"][i]).all()
+cmd = base[:]; cmd[4] = el3
+r = subprocess.run(cmd + ["--teacher", "life", "--narrow", "10", "--long", "3", "--elite", "--seed", "1"], capture_output=True, text=True)
+assert r.returncode == 0 and "elite file" not in r.stdout, r.stderr[-3000:]
+z3 = np.load(el3)
+for k_ in ("cells", "t", "life", "rank", "stratum", "board", "depth", "life_all", "life_elite", "elite"):
+    assert np.array_equal(z3[k_], ze[k_]), k_
+for bad, msg in ((["--elite"], "need --narrow"), (["--narrow", "10", "--elite", "--elite-out", el3], "not with --elite")):
+    cmd = base[:]; cmd[4] = nw + ".y"
+    r = subprocess.run(cmd + ["--teacher", "life"] + bad, capture_output=True, text=True)
+    assert r.returncode != 0 and msg in r.stderr, r.stderr[-500:]
+# rollout carries both lifetimes; viol-check splits the violations of a standard file by the elite lifetime
+ro2 = os.path.join(tmp, "ro2.npz")
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "rollout", nw2, ro2, "--model", stu, "--W", "12", "--records", "30",
+                    "--sub", "8", "--seed", "1", "--K", "4", "--device", "cpu"], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+zq = np.load(ro2)
+assert zq["life_all"].shape == zq["life_elite"].shape == (30, 8) and int(zq["elite"]) == 0
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    got = ly.viol_check(type("A", (), {"file": ro2, "short": 1})())
+assert "elite later = its line is among the best 10 again 3+ layers on" in buf.getvalue()
+tq = np.where(zq["solved"], zq["t"], np.nan).astype(np.float64)
+lowq = (zq["rank"] >= 10) & (zq["life_all"] >= 3) & zq["solved"]
+ve, vn = lowq & (zq["life_elite"] >= 3), lowq & (zq["life_elite"] < 3)
+dq = [tq[i][ve[i]].mean() - tq[i][vn[i]].mean() for i in range(30) if ve[i].any() and vn[i].any()]
+if len(dq) >= 2:
+    assert abs(got["split", "violations"][0] - np.mean(dq)) < 1e-4
+else:
+    assert ("split", "violations") not in got
+ro3 = os.path.join(tmp, "ro3.npz")                         # an elite file has no split (its violations are the elite ones)
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "rollout", el2, ro3, "--model", stu, "--W", "12", "--records", "8",
+                    "--sub", "6", "--seed", "1", "--K", "4", "--device", "cpu"], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr[-3000:]
+r = subprocess.run([PY, os.path.join(HERE, "layers.py"), "viol-check", ro3, "--short", "1"], capture_output=True, text=True)
+assert r.returncode == 0 and "elite later" not in r.stdout and "violations minus another group" in r.stdout, r.stderr[-2000:]
+print(f"12. elite lifetimes ({checked} positions by brute force, {differ} differ from plain), --elite-out / --elite, "
+      f"viol-check split ({len(dq)} records with both kinds): ok")
 print("all passed")

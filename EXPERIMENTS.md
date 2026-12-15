@@ -3005,6 +3005,15 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    (34/3/63); mean +0.166% (+0.073 to +0.262); 8-10 pooled +0.306% (+0.136 to +0.475); time 1.006x.
    "pilot missed. Keep v23d." (v23's rule: mean of sizes <= -0.15%; the script exits 1 there by design). The full stage did not run,
    so the "larger step attributable to re-mining" line was never printed.
+   Added after the run (report only, not printed by v24_dev.py, which compares self and flip only in its chain):
+   `train/data/v24_job/extra.py` runs v23_dev.report on the replayed pilot CSVs (it reproduces the printed v24 and v24_plain lines
+   exactly):
+   v24_self vs v23d: -0.058 (8/88/4) / -0.101 (19/69/12) / -0.245 (39/33/28) / -0.242 (50/16/34) / -0.157 (45/13/42) / -0.383
+   (63/6/31); mean -0.198% (-0.291 to -0.101); 8-10 pooled -0.278% (-0.447 to -0.106); time 1.001x.
+   v24_flip vs v23d: -0.135 (8/91/1) / -0.179 (26/62/12) / -0.217 (41/32/27) / -0.182 (48/15/37) / -0.196 (46/13/41) / -0.343
+   (59/6/35); mean -0.209% (-0.306 to -0.117); 8-10 pooled -0.259% (-0.425 to -0.087); time 1.002x.
+   Both would meet the pilot rule against v23d (<= -0.15%, no size above +0.50%, time <= 1.10x), but the design lets only v24 advance;
+   picking either now would be selection after seeing the pilot, so neither is a candidate from this run.
    Elapsed: merge and tests 09:09-09:16; run 09:16-14:57 (5 h 41 min: screen 23 min, six builds 120 min, four updates 117 min,
    pilot about 82 min); total about 5 h 50 min.
    Untested: one seed per arm; one lr / step count; weight 1 per new file only; W=4000 against 1000 and --long 32 only; the full gate
@@ -3015,7 +3024,9 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    at the student's own cutoff hurt: v24 vs v24_flip +0.17% (+0.07 to +0.26), 8-10 +0.31% (+0.14 to +0.48), and vs v24_self +0.16%
    (+0.06 to +0.25), worst at 9x9 / 10x10 (+0.37 to +0.43%); it also lowered the teacher agreement most. Although the screen's X
    positions restart shorter than the student's top (-1.49) and than short disagreements (-2.94), training on them made search
-   worse. Also from these lines: an ordinary round 3 helped against a plain update (v24_self vs v24_plain -0.10%, -0.19 to -0.01;
+   worse. The two controls trained on round-3 data, v24_self and v24_flip, were the best arms (-0.20% / -0.21% vs v23d, both
+   intervals below zero, report only, above), so round-3 violation data at weight 1 on top of v23d's full recipe looks useful; a
+   fresh, predeclared gate would be needed to adopt one. Also from these lines: an ordinary round 3 helped against a plain update (v24_self vs v24_plain -0.10%, -0.19 to -0.01;
    8-10 -0.22%), and a plain 4,000-step update alone was itself -0.09% vs v23d (-0.18 to -0.01; 8-10 -0.06%). Item 30 had no
    control arm; on this evidence part of its v25a / v25m gains vs v23d (-0.09% / -0.13%) may be the extra steps alone (items 23 and
    27 measured that control at -0.03% and +0.00%).

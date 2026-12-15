@@ -2897,7 +2897,7 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    mean -0.076% (-0.170 to +0.016); 8-10 pooled -0.113% (-0.293 to +0.067); time 0.999x.
    "No pass. Keep v23d." (the script exits 1 there by design). Step 5 (full gate) not run.
    Elapsed: tests 03:09-03:14; profiles 03:14-03:23 (9 min); go / no-go A 03:23-03:50 (27 min); go / no-go W 03:50-04:19 (29 min);
-   ten more builds 04:19-06:17 (118 min); three updates + eval 06:17-08:02 (105 min); pilot 65 min; total about 6 h 10 min.
+   ten more builds 04:19-06:17 (118 min); three updates + eval 06:17-08:02 (105 min); pilot 65 min; total about 6 h (03:09-09:09).
    Untested: no control arm this time (items 23 and 27 found 4,000 more steps on old files worth -0.03% and +0.004%); one lr and step
    count; one seed per arm; only 20-30 boards per size behind the wide sets at 8x8-10x10 (60-150 at 5x5-7x7), so they are memorised
    (train pairs 0.69-0.72 vs held-out 0.55); --narrow 1000 and --long 32 only; very wide searches (W=16000) and the report sets.

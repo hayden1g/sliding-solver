@@ -166,6 +166,10 @@ class Searcher:
         #                   per board from the children scored so far; no extra network call. A state reached from
         #                   several parents takes the lowest of their proxies.
         #   proxy "net":    the score of a second, cheaper network (proxy_net) on every child: a cascade
+        #   proxy "head":   the parent's score + the move's change in Manhattan distance + the network's own move head
+        #                   (model.QNet.forward_q: its estimate of how the rest of the child's score differs from the
+        #                   parent's), read off when the parent itself was scored; no extra network call. With
+        #                   prefilter = 1 the proxy alone picks each layer's W, and the network scores only those.
         self.prefilter = 0.0
         self.proxy = "parent"
         self.proxy_net = None
@@ -256,6 +260,19 @@ class Searcher:
         dev = P - (sums / cnt)[:, g]
         ss = torch.zeros_like(sums).index_add_(1, g, dev * dev)
         return (sums / cnt)[:, g], (ss / (cnt - 1).clamp(min=1)).sqrt()[:, g]
+
+    def score_q(self, cells):
+        """The single network's score of each position and its move head's four outputs (proxy "head")."""
+        m, C = len(cells), self.chunk
+        pad = (-m) % C
+        if pad:
+            cells = torch.cat([cells, self.goal[None].expand(pad, -1)])
+        ss, qs = [], []
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
+            for i in range(0, len(cells), C):
+                a, b = self.net.forward_q(cells[i:i + C], self.n)
+                ss.append(a.float()); qs.append(b.float())
+        return torch.cat(ss)[:m], torch.cat(qs)[:m]
 
     def proxy_scores(self, cells):
         """proxy_net's value for each position."""
@@ -389,7 +406,8 @@ class Searcher:
         recent = [(bid, h)]  # (board ids, hashes) of the last seen_layers stored layers
         pre = float(self.prefilter or 0.0)
         use_px = pre > 0 or self.prefilter_check
-        by_parent = use_px and self.proxy == "parent"
+        by_parent = use_px and self.proxy in ("parent", "head")   # the proxy starts from the parent's own score
+        by_head = use_px and self.proxy == "head"
         if use_px:
             if 0 < pre < 1:
                 raise ValueError("prefilter must be >= 1 (a multiple of the beam width)")
@@ -399,10 +417,13 @@ class Searcher:
                 raise ValueError("prefilter needs a single network scorer and blend 0")
             if self.keep_links:
                 raise ValueError("prefilter cannot be combined with keep_links")
-            if self.proxy not in ("parent", "net") or (self.proxy == "net" and self.proxy_net is None):
-                raise ValueError("proxy must be 'parent', or 'net' with proxy_net set")
+            if self.proxy not in ("parent", "net", "head") or (self.proxy == "net" and self.proxy_net is None):
+                raise ValueError("proxy must be 'parent', 'head', or 'net' with proxy_net set")
+            if by_head and not hasattr(self.net, "forward_q"):
+                raise ValueError("proxy 'head' needs a network with a move head (model.QNet)")
         if by_parent:
-            pv = self.score(cells, bid)      # scores of the stored layer's positions
+            # scores of the stored layer's positions (and, for "head", their move heads' outputs)
+            pv, qv = self.score_q(cells) if by_head else (self.score(cells, bid), None)
             self.n_scored += B
             # per-board running sums of (child score - parent score) by sign of dMD: n+, sum+, n-, sum-
             fit = torch.zeros(B, 4, dtype=torch.float64, device=dev)
@@ -422,7 +443,7 @@ class Searcher:
                 gr, gc = (t - 1) // self.n, (t - 1) % self.n
                 dmd = ((gr - z0 // self.n).abs() + (gc - z0 % self.n).abs()
                        - (gr - nz // self.n).abs() - (gc - nz % self.n).abs())
-                px = pv[idx[par]] + cscale[cb] * dmd
+                px = pv[idx[par]] + (dmd + qv[idx[par], mv] if by_head else cscale[cb] * dmd)
             # dedup on the exact (board, hash) pair, grouped by board then hash; stable sorts keep the
             # first-generated duplicate, and nothing depends on a board's position in the batch
             o = torch.argsort(hh, stable=True)
@@ -466,9 +487,9 @@ class Searcher:
                 ch, nz, z0, hh, par, mv, cb, px = (x[kp] for x in (ch, nz, z0, hh, par, mv, cb, px))
                 if by_parent:
                     dmd = dmd[kp]
-            s = self.score(ch, cb)
+            s, qs = self.score_q(ch) if by_head else (self.score(ch, cb), None)
             self.n_scored += len(ch)
-            if by_parent:
+            if by_parent and not by_head:
                 diff = (s - pv[idx[par]]).double()
                 for col, m in ((0, dmd > 0), (2, dmd < 0)):
                     fit[:, col].index_add_(0, cb[m], torch.ones(int(m.sum()), dtype=torch.float64, device=dev))
@@ -500,6 +521,8 @@ class Searcher:
                     st[1] += int(kept.sum())
             if by_parent:
                 pv = s[sel]
+                if by_head:
+                    qv = qs[sel]
             if self.record_top:
                 if (g + 1) % self.record_every == 0:
                     tk = keep & (rank < self.record_top)
@@ -567,7 +590,7 @@ def main():
     ap.add_argument("--switch", type=float, default=0.4,
                     help="switch to W2 at this fraction of the network's estimated solution length")
     ap.add_argument("--K", type=int, default=12)
-    ap.add_argument("--batch", default="auto", help="boards per GPU pass (auto: keep ~300k children per layer)")
+    ap.add_argument("--batch", default="auto", help="boards per GPU pass (auto: keep ~300k network positions per layer)")
     ap.add_argument("--amp", action="store_true", help="fp16 convolutions (sums stay fp32)")
     ap.add_argument("--blend", type=float, default=0.0, help="weight of sum of squared tile distances added to the score")
     ap.add_argument("--cap-mult", type=float, default=3.0)
@@ -580,6 +603,9 @@ def main():
     ap.add_argument("--proxy-model", default=None,
                     help="prefilter proxy: this (cheaper) network's score of every child. Without it the proxy is the "
                          "parent's score + fitted c * the move's change in Manhattan distance (no network call)")
+    ap.add_argument("--proxy", default="parent", choices=["parent", "head"],
+                    help="prefilter proxy when no --proxy-model is given. head: the model's own move head (a model.QNet): "
+                         "the parent's score + the move's change in Manhattan distance + the head's output for the move")
     ap.add_argument("--prefilter-check", action="store_true",
                     help="score every child as usual and report how many of each layer's kept positions the prefilter "
                          "would have passed at a = 1, 1.25, 1.5, 2")
@@ -614,7 +640,7 @@ def main():
     t0 = time.time()
     S = Searcher(n, dev, net, args.heuristic, args.K, amp=args.amp, blend=args.blend, chunk=args.chunk,
                  agg=args.agg, lam=args.lam)
-    S.prefilter, S.prefilter_check = args.prefilter, args.prefilter_check
+    S.prefilter, S.prefilter_check, S.proxy = args.prefilter, args.prefilter_check, args.proxy
     if args.proxy_model:
         S.proxy, S.proxy_net = "net", load_model(args.proxy_model, dev)
     sched = f", W2={args.W2} after {args.switch:g} of est. length" if args.W2 else ""
@@ -629,7 +655,9 @@ def main():
     sol, secs, tries = {}, {}, {}
 
     def run(id_list, W, W2):
-        bsz = max(1, 300000 // (3 * max(W, W2 or 0))) if args.batch == "auto" else int(args.batch)
+        # auto: about 300k network positions per layer: every child (~3 per kept position), or the prefilter's share
+        per = args.prefilter if args.prefilter >= 1 and not args.proxy_model else 3
+        bsz = max(1, int(300000 // (per * max(W, W2 or 0)))) if args.batch == "auto" else int(args.batch)
         for s in range(0, len(id_list), bsz):
             chunk = id_list[s:s + bsz]
             t = time.time()

@@ -73,9 +73,72 @@ class ExcessNet(nn.Module):
         return md.float() + ex.sum((1, 2)), ex, md
 
 
+class QNet(ExcessNet):
+    """ExcessNet with a move head (item 33). For each of the four moves (U, D, L, R: beam_gpu.LET; the blank steps by
+    beam_gpu.DR / DC) the head predicts how much the excess part of this network's own score changes when the move is
+    made:   score(child) ~ score(parent) + (the move's change in Manhattan distance, +1 / -1) + q[move].
+    One evaluation of a position then also gives an estimate of each child's score without evaluating the children: the
+    beam's prefilter proxy "head". The head is a small MLP on what lies around the blank: the input planes in a
+    (2 qraw + 1)^2 window and the trunk's features after the blocks listed in qtaps in a (2 qr + 1)^2 window (zero
+    beyond the walls), standardised by fixed statistics (q_mu, q_sd; set once before the head is trained).
+    forward() is ExcessNet's, unchanged, so a QNet works wherever an ExcessNet does."""
+
+    def __init__(self, ch=64, blocks=8, q=256, qr=1, qtaps=(2, 4, 6, 8), qraw=2):
+        super().__init__(ch, blocks)
+        qtaps = tuple(sorted(int(t) for t in qtaps))
+        if not all(1 <= t <= blocks for t in qtaps) or len(set(qtaps)) != len(qtaps):
+            raise ValueError(f"qtaps must be distinct block numbers 1..{blocks}")
+        self.cfg.update(q=q, qr=qr, qtaps=list(qtaps), qraw=qraw)
+        self.qr, self.qtaps, self.qraw = qr, qtaps, qraw
+        d = len(qtaps) * (2 * qr + 1) ** 2 * ch + ((2 * qraw + 1) ** 2 * N_FEATURES if qraw >= 0 else 0)
+        self.register_buffer("q_mu", torch.zeros(d))
+        self.register_buffer("q_sd", torch.ones(d))
+        self.q1 = nn.Linear(d, q)
+        self.q2 = nn.Linear(q, q)
+        self.q3 = nn.Linear(q, 4)
+        nn.init.zeros_(self.q3.weight)
+        nn.init.zeros_(self.q3.bias)
+
+    @staticmethod
+    def _window(m, z, n, r):
+        """m (B, C, n, n), z (B,) the blank's cell: the (2r+1)^2 window around it, (B, C * (2r+1)^2), zero off the board."""
+        B, C = m.shape[:2]
+        off = torch.arange(-r, r + 1, device=m.device)
+        rr = (z // n)[:, None, None] + off[None, :, None]              # (B, 2r+1, 1)
+        cc = (z % n)[:, None, None] + off[None, None, :]               # (B, 1, 2r+1)
+        ok = ((rr >= 0) & (rr < n) & (cc >= 0) & (cc < n)).reshape(B, 1, -1)
+        idx = (rr.clamp(0, n - 1) * n + cc.clamp(0, n - 1)).reshape(B, 1, -1).expand(B, C, -1)
+        return (torch.gather(m.flatten(2), 2, idx) * ok).flatten(1)
+
+    def trunk_q(self, cells, n):
+        """Returns (score (B,), the head's raw input (B, d)). Every row of cells must hold exactly one blank."""
+        x, md = features(cells, n)
+        z = (cells == 0).nonzero()[:, 1]
+        parts = []
+        h = self.stem(x)
+        for i, blk in enumerate(self.blocks, 1):
+            h = blk(h)
+            if i in self.qtaps:
+                parts.append(self._window(F.relu(h), z, n, self.qr))
+        ex = F.softplus(self.head(F.relu(h)).float()).squeeze(1)
+        if self.qraw >= 0:
+            parts.append(self._window(x, z, n, self.qraw).to(h.dtype))
+        return md.float() + ex.sum((1, 2)), torch.cat(parts, 1)
+
+    def move_head(self, u):
+        with torch.autocast(u.device.type, enabled=False):   # a small MLP: plain fp32 whatever the trunk ran in
+            u = (u.float() - self.q_mu) / self.q_sd
+            return self.q3(F.relu(self.q2(F.relu(self.q1(u)))))
+
+    def forward_q(self, cells, n):
+        """Returns (pred_distance (B,), q (B, 4))."""
+        s, u = self.trunk_q(cells, n)
+        return s, self.move_head(u)
+
+
 def load(path, device="cpu"):
     ck = torch.load(path, map_location=device, weights_only=False)
-    net = ExcessNet(**ck["cfg"]).to(device)
+    net = (QNet if "q" in ck["cfg"] else ExcessNet)(**ck["cfg"]).to(device)
     net.load_state_dict(ck["state"])
     net.eval()
     return net

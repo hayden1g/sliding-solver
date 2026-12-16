@@ -40,7 +40,7 @@ each), following `AGENTS.md`.
   5/16, 5/16, 5/16, 1/16 (`train/v28_dev.py`). Full gate on fresh dev boards vs v23d: -0.31% mean of sizes at W=1000 (-0.40 to
   -0.22; -0.15 / -0.16 / -0.40 / -0.37 / -0.30 / -0.49% at 5x5 ... 10x10), -0.21% at W=2500, equal time. The gain is the average:
   M alone was -0.25% vs v23d in the pilot and level with v28_joint (-0.01%); continuing M on the old recipe alone hurt (+0.12%).
-  One seed. web/ and README still run / report v23d.
+  One seed. web/ runs v28_joint since Dec 16 (item 36); README report-only numbers are v28_joint (item 37).
 - v27 (item 33, Dec 16): a move head on frozen v23d (`model.QNet`, `train/v27_head.py`; R2 .85 of the net's own child-minus-
   parent change) as the beam's prefilter (`--prefilter A --proxy head`): score only the best ceil(A x W) children, spend the
   saving on width. NOT ADOPTED, by 0.007 points: A=1.2 at 1.45x width vs v23d's plain beam on fresh boards -0.243% mean of
@@ -79,7 +79,9 @@ each), following `AGENTS.md`.
   the v9/v3 6-net ensemble teaches 10x10; plus same-layer sets (`train/layers.py`, `--layers`): `lay_8x8` (two beams,
   Daanbe-labelled) and lifetime sets (labels from how long a position's line survives in our own beam).
   Exact commands: `train/data/v12_train.sh`, `v14_train.sh`, `v15_train.sh` (local).
-- Report-only numbers are in README.md: v23d (item 29, Dec 15 2026; W=4000 vs DeepCubeA's published solutions +0.50 / +0.98 /
+- Report-only numbers are in README.md: v28_joint (item 37, Dec 16 2026; W=4000 vs DeepCubeA's published solutions +0.48 / +0.79 /
+  -0.95 / -0.29% at 5x5-8x8, -1.13% at 8x8 W=16000; vs v23d -0.02 / -0.18 / -0.23 / -0.26%, -0.61% on report_10x10, -0.29% at 8x8
+  W=16000, equal time), v23d (item 29, Dec 15 2026; W=4000 vs DeepCubeA's published solutions +0.50 / +0.98 /
   -0.73 / -0.03% at 5x5-8x8, -0.85% at 8x8 W=16000; vs v22f2 -0.11 / -0.19 / -0.31 / -0.19%, -0.49% on report_10x10, equal time),
   v22f2 (item 26; vs v15a equal at 5x5/6x6/8x8, -0.80% at 7x7, -1.11% at 10x10, at 0.4x the time), v15a (item 15), v10 (item 7). Those boards are used up: never tune or select on them.
 - Lessons: width beats lookahead, symmetry views and ensembles at equal cost; the net, not the search, is the

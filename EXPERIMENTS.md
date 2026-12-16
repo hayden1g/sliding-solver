@@ -3418,3 +3418,49 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Same speed as v23d (time per call within 3%). On this one 9x9 board v28_joint is longer (+14 / +10 moves at W=100 / 1000),
    on the 6x6 board 2 shorter; one board per size says nothing about which net is shorter (item 34's dev-board gate: v28_joint
    -0.31% vs v23d at W=1000; item 35's 9x9 scramble at W=16000-64000: v28_joint 476 / 482, v23d 476 at W=64000).
+
+37. Report-only evaluation of v28_joint (Dec 16 2026; job 021 part C; no training, selection or code changes; code at 724fe4f;
+   files `train/data/final37_*`; runner `train/data/final37_run.sh` (item 29's `final29_run.sh` with `v28_joint.pt` in place of
+   `v23d.pt`, without the scramble part), report `final37_report.py` (item 29's with v28_joint, and v23d / v22f2 comparisons),
+   local). Same held-out sets and protocol as items 7, 15, 26 and 29: ALL boards of the DeepCubeA test splits (5x5-8x8) and
+   `report_10x10.txt`; v28_joint `--amp --blend 0`, `--W 4000` on all five, `--W 16000` on the 8x8 test split, MIOPEN_FIND_MODE=FAST
+   and the default chunk (item 35's faster settings not used, so times compare); run once, every result kept, nothing chosen from
+   them (v28_joint was selected on dev boards only, item 34). Every board solved and 0 retried in every run; total wall 7,703 s
+   (13:24-15:33). Every solution (v28_joint's, v23d's, v22f2's, Daanbe's net's, item 7's and DeepCubeA's published ones) replayed
+   by `final37_report.py` (compare.replay); v23d's and v22f2's numbers replayed again match items 29 and 26 exactly.
+   | Size | boards | DeepCubeA published: mean, moves/MD | v28_joint W=4000: solved, mean, moves/MD, s/board | v23d W=4000 (item 29) | v22f2 W=4000 (item 26) |
+   |---|---|---|---|---|---|
+   | 5x5 | 250 | 101.83, 1.3430 | 250/250, 102.32, 1.3495, 0.50 | 102.34, 1.3498, 0.50 | 102.45, 1.3513, 0.48 |
+   | 6x6 | 262 | 176.60, 1.2982 | 262/262, 178.00, 1.3085, 1.11 | 178.33, 1.3109, 1.11 | 178.66, 1.3133, 1.10 |
+   | 7x7 | 270 | 283.56, 1.3076 | 270/270, 280.86, 1.2952, 2.71 | 281.50, 1.2981, 2.70 | 282.38, 1.3022, 2.68 |
+   | 8x8 | 232 | 425.74, 1.2904 | 232/232, 424.52, 1.2867, 5.08 | 425.62, 1.2900, 5.06 | 426.44, 1.2925, 5.07 |
+   | 10x10 report | 50 | (none) | 50/50, 829.98, 1.2804, 16.36 | 835.10, 1.2883, 16.06 | 839.18, 1.2946, 16.43 |
+   | 8x8, W=16000 | 232 | 425.74, 1.2904 | 232/232, 420.91, 1.2757, 19.65 | 422.12, 1.2794, 19.63 | 422.94, 1.2819, 19.56 |
+   (DeepCubeA's net in our beam, Daanbe's net and the baseline: item 26's table, unchanged. 10x10: v28_joint on the baseline's 49
+   solved boards 829.10, 1.2804.)
+   Shorter / equal / longer (change in summed moves):
+   | Comparison | 5x5 | 6x6 | 7x7 | 8x8 | 10x10 |
+   |---|---|---|---|---|---|
+   | v28_joint W=4000 vs DeepCubeA | 0 / 192 / 58 (+0.48%) | 19 / 91 / 152 (+0.79%) | 167 / 42 / 61 (-0.95%) | 122 / 31 / 79 (-0.29%) | |
+   | v23d W=4000 vs DeepCubeA (item 29) | 0 / 190 / 60 (+0.50%) | 14 / 78 / 170 (+0.98%) | 151 / 55 / 64 (-0.73%) | 108 / 30 / 94 (-0.03%) | |
+   | v22f2 W=4000 vs DeepCubeA (item 26) | 0 / 175 / 75 (+0.61%) | 13 / 66 / 183 (+1.17%) | 131 / 51 / 88 (-0.42%) | 85 / 24 / 123 (+0.17%) | |
+   | v28_joint W=4000 vs v23d W=4000 | 10 / 232 / 8 (-0.02%) | 55 / 189 / 18 (-0.18%) | 102 / 115 / 53 (-0.23%) | 120 / 42 / 70 (-0.26%) | 30 / 4 / 16 (-0.61%) |
+   | v28_joint W=4000 vs v22f2 W=4000 | 22 / 222 / 6 (-0.13%) | 89 / 148 / 25 (-0.37%) | 145 / 75 / 50 (-0.54%) | 135 / 37 / 60 (-0.45%) | 37 / 4 / 9 (-1.10%) |
+   | v28_joint W=4000 vs DeepCubeA's net in our beam W=4000 | 0 / 196 / 54 (+0.45%) | 39 / 109 / 114 (+0.42%) | 214 / 34 / 22 (-2.00%) | | |
+   | v28_joint W=4000 vs v10 W=4000 (item 7) | | | | | 50 / 0 / 0 (-7.57%) |
+   | v28_joint W=4000 vs baseline W=10000 | | | | | 49 / 0 / 0 (-19.14%, 49 boards) |
+   | v28_joint W=16000 vs DeepCubeA | | | | 181 / 25 / 26 (-1.13%) | |
+   | v28_joint W=16000 vs v23d W=16000 | | | | 121 / 51 / 60 (-0.29%) | |
+   | v28_joint W=16000 vs v22f2 W=16000 | | | | 136 / 45 / 51 (-0.48%) | |
+   | v28_joint W=16000 vs v28_joint W=4000 | | | | 168 / 48 / 16 (-0.85%) | |
+   | v28_joint W=4000 vs Daanbe W=1000 (5.1 vs 12.6 s/board) | | | | 126 / 27 / 79 (-0.32%) | |
+   | v28_joint W=16000 vs Daanbe W=1000 | | | | 185 / 23 / 24 (-1.17%) | |
+   | v28_joint W=4000 vs Daanbe W=4000 (equal width) | | | | 48 / 40 / 144 (+0.65%) | |
+   | v28_joint W=16000 vs Daanbe W=4000 (19.7 vs 49.0 s/board) | | | | 107 / 51 / 74 (-0.21%) | |
+   Summary: v28_joint is shorter than v23d at every size at equal width and time: -0.02 / -0.18 / -0.23 / -0.26% (5x5-8x8), -0.61%
+   on the 10x10 report set, -0.29% at 8x8 W=16000, consistent with item 34's dev-board gate (-0.31% mean of sizes, W=1000). Against
+   DeepCubeA's published solutions: +0.48 / +0.79 / -0.95 / -0.29% at W=4000 (8x8 now shorter), -1.13% at 8x8 W=16000. At 8x8
+   v28_joint W=4000 is 0.32% shorter than Daanbe's net in our beam at W=1000 at 0.40x its time, and at W=16000 0.21% shorter than
+   Daanbe's W=4000 at 0.40x (the first time ours beats it at equal time there). One seed. These boards are used once per network;
+   nothing is tuned or selected on them. README results now v28_joint; Hayden's best scrambles (item 35) added there.
+   Elapsed (job 021, parts A and C): 13:21-15:45, about 2 h 25 min (part C searches 2 h 08 min, page runs 2 min).

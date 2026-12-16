@@ -17,9 +17,10 @@ references', is replayed before it is counted. moves/MD = solution length divide
 | Method | 5x5 (250 boards) | 6x6 (262) | 7x7 (270) | 8x8 (232) | 10x10 (50) |
 |---|---|---|---|---|---|
 | DeepCubeA (published solutions) | 1.343 | 1.298 | 1.308 | 1.290 | none available |
-| **Ours: one network (v23d), beam width 4000** | **1.350** (+0.5%), 0.5 s/board | **1.311** (+1.0%), 1.1 s/board | **1.298** (-0.7%), 2.7 s/board | **1.290** (-0.03%), 5.1 s/board | **1.288**, 16 s/board |
-| Ours: v23d, beam width 16000 | | | | 1.279 (-0.85%), 20 s/board | |
-| Ours: previous network (v22f2), beam width 4000 / 16000 | 1.351 (+0.6%), 0.5 s/board | 1.313 (+1.2%), 1.1 s/board | 1.302 (-0.4%), 2.7 s/board | 1.293 (+0.2%), 5.1 s/board / 1.282 (-0.7%), 20 s/board | 1.295, 16 s/board |
+| **Ours: one network (v28_joint), beam width 4000** | **1.349** (+0.5%), 0.5 s/board | **1.308** (+0.8%), 1.1 s/board | **1.295** (-1.0%), 2.7 s/board | **1.287** (-0.3%), 5.1 s/board | **1.280**, 16 s/board |
+| Ours: v28_joint, beam width 16000 | | | | 1.276 (-1.1%), 20 s/board | |
+| Ours: previous network (v23d), beam width 4000 / 16000 | 1.350 (+0.5%), 0.5 s/board | 1.311 (+1.0%), 1.1 s/board | 1.298 (-0.7%), 2.7 s/board | 1.290 (-0.03%), 5.1 s/board / 1.279 (-0.85%), 20 s/board | 1.288, 16 s/board |
+| Ours: v22f2, beam width 4000 / 16000 | 1.351 (+0.6%), 0.5 s/board | 1.313 (+1.2%), 1.1 s/board | 1.302 (-0.4%), 2.7 s/board | 1.293 (+0.2%), 5.1 s/board / 1.282 (-0.7%), 20 s/board | 1.295, 16 s/board |
 | Ours: 64-channel network (v15a), beam width 4000 / 16000 | 1.351 (+0.6%), 1.2 s/board | 1.312 (+1.1%), 2.7 s/board | 1.313 (+0.4%), 6.8 s/board | 1.293 (+0.2%), 12 s/board / 1.282 (-0.6%), 47 s/board | 1.309, 39 s/board |
 | DeepCubeA's network in our beam, width 4000 | 1.343 (+0.03%), 1.8 s/board | 1.303 (+0.4%), 4.0 s/board | 1.322 (+1.1%), 8.3 s/board | | no 10x10 model |
 | Daanbe's 8x8 DeepCubeA network in our beam, width 1000 / 4000 | | | | 1.291 (+0.03%), 13 s/board / 1.278 (-0.9%), 49 s/board | no 10x10 model |
@@ -29,17 +30,18 @@ references', is replayed before it is counted. moves/MD = solution length divide
 * 5x5-8x8: the held-out quarter of dph's public DeepCubeA solve sheet (see External reference data);
   percentages are total moves vs DeepCubeA's published solutions on the same boards. Every run solved every board,
   except the classical baseline on one 10x10 board.
-* v23d (Dec 14 2026) is shorter than v22f2 at every size at equal width and time: by 0.11% / 0.19% / 0.31% / 0.19% (5x5-8x8),
-  0.49% at 10x10 and 0.20% at 8x8 width 16000. v22f2 had the same length as v15a at 5x5-8x8 width 4000 (+0.05% / +0.07% /
-  -0.80% / -0.03%) and was 1.1% shorter at 10x10, at about 0.4x the time per board (32 instead of 64 channels). v15a was shorter than v10 at every size: by 0.3% / 0.8% / 1.8% / 4.5%
-  (5x5-8x8) and 5.5% at 10x10.
-* 8x8: v23d at width 4000 is level with Daanbe's network in our beam at width 1000 (-0.06%) in 40% of its time (5.1 vs
-  12.6 s/board) and with DeepCubeA's published solutions (-0.03%); at width 16000 it is 0.88% shorter than Daanbe's width 1000
-  and 0.08% longer than Daanbe's width 4000 (20 vs 49 s/board), and 0.85% shorter than DeepCubeA's published solutions
-  (shorter on 170 of 232).
-* 7x7: v23d is 0.7% shorter than DeepCubeA's published solutions (shorter on 151 of 270) and 1.8% shorter than
-  DeepCubeA's own 7x7 network in our beam; at 5x5 / 6x6 it is 0.5% / 0.6% longer than that network.
-* 10x10: 50 fresh report-only boards. Ours is 18.6% shorter than the classical beam baseline on every one of the 49
+* v28_joint (Dec 16 2026) is shorter than v23d at every size at equal width and time: by 0.02% / 0.18% / 0.23% / 0.26%
+  (5x5-8x8), 0.61% at 10x10 and 0.29% at 8x8 width 16000. v23d was shorter than v22f2 by 0.11% / 0.19% / 0.31% / 0.19%,
+  0.49% at 10x10. v22f2 had the same length as v15a at 5x5-8x8 width 4000 (+0.05% / +0.07% / -0.80% / -0.03%) and was 1.1%
+  shorter at 10x10, at about 0.4x the time per board (32 instead of 64 channels). v15a was shorter than v10 at every size:
+  by 0.3% / 0.8% / 1.8% / 4.5% (5x5-8x8) and 5.5% at 10x10.
+* 8x8: v28_joint at width 4000 is 0.29% shorter than DeepCubeA's published solutions (shorter on 122 of 232) and 0.32%
+  shorter than Daanbe's network in our beam at width 1000, in 40% of its time (5.1 vs 12.6 s/board); at width 16000 it is
+  1.13% shorter than DeepCubeA's published solutions (shorter on 181 of 232) and 0.21% shorter than Daanbe's width 4000
+  (20 vs 49 s/board).
+* 7x7: v28_joint is 0.95% shorter than DeepCubeA's published solutions (shorter on 167 of 270) and 2.0% shorter than
+  DeepCubeA's own 7x7 network in our beam; at 5x5 / 6x6 it is 0.45% / 0.42% longer than that network.
+* 10x10: 50 fresh report-only boards. Ours is 19.1% shorter than the classical beam baseline on every one of the 49
   boards both solved, and solves the 50th.
 * DeepCubeA networks inside our layered beam match the published solutions at 5x5 (DeepCubeA's 5x5 network) and 8x8
   (Daanbe's, width 1000) and come within 0.4% / 1.1% at 6x6 / 7x7; DeepCubeA's own weighted A* took ~45-60 s per 6x6/7x7 board on the same machine at batch
@@ -47,15 +49,17 @@ references', is replayed before it is counted. moves/MD = solution length divide
 * Our network learned in part from DeepCubeA's networks (distilling their ordering at 4x4-8x8, see How it works), and
   its training positions include DeepCubeA's published solutions from the training split, never the test split.
 * Timings: one AMD Radeon RX 9070 XT, PyTorch (ROCm) on Windows, our beam batching several boards at once.
-  Full numbers: `EXPERIMENTS.md` items 7 (v10), 15 (v15a), 26 (v22f2) and 29 (v23d). These boards were run once per
-  network; v23d was chosen on dev boards only (item 27), before these runs.
-* The browser solver (`web/`) now runs v23d (item 28).
+  Full numbers: `EXPERIMENTS.md` items 7 (v10), 15 (v15a), 26 (v22f2), 29 (v23d) and 37 (v28_joint). These boards were run
+  once per network; v28_joint was chosen on dev boards only (item 34), before these runs.
+* The browser solver (`web/`) now runs v28_joint (item 36).
+* Our own scrambles (not used for any choice): best so far 476 moves on the 9x9 scramble, and 4,025 summed over the
+  five 10x10 scrambles, best per board over every run (item 35: widths up to 64000).
 
 ## Current results (dev boards)
 
 These are the latest networks on the development boards used for all selection, so they are **not** the
-report-only numbers above (those are for v15a, v22f2 and v23d, which were selected on these boards; their dev results are in
-`EXPERIMENTS.md` items 14, 23 and 27). Every solution replayed; moves/MD, single network, `--amp --blend 0`.
+report-only numbers above (those are for v15a, v22f2, v23d and v28_joint, which were selected on these boards; their dev results are in
+`EXPERIMENTS.md` items 14, 23, 27 and 34). Every solution replayed; moves/MD, single network, `--amp --blend 0`.
 
 | Network, beam width | 8x8 (60 boards) | 9x9 (30) | 10x10 (10) |
 |---|---|---|---|
@@ -197,14 +201,15 @@ python train/train.py --exact train/data/exact4.bin --upper train/data/path_6x6.
     --steps 60000 --out train/models/v0.pt
 ```
 
-The current network (v23d) is an ordering-only student: DeepCubeA's networks teach 4x4-7x7, Daanbe's 8x8
+The current network (v28_joint) is an ordering-only student: DeepCubeA's networks teach 4x4-7x7, Daanbe's 8x8
 DeepCubeA network teaches 8x8 (plus whole-layer comparisons and beam-lifetime sets), and an ensemble of earlier nets
 teaches 10x10. It is v16s (v15a's recipe at 32 channels) after two short updates that add positions our own wide beam
-ranked low but kept alive (EXPERIMENTS.md items 23 and 27; the second also at 5x5-7x7). The exact commands for every version are in `EXPERIMENTS.md`; training needs the earlier nets, a local checkout of dph's
+ranked low but kept alive (EXPERIMENTS.md items 23 and 27; the second also at 5x5-7x7); v28_joint is the average of three
+further 4,000-step updates of v23d, then 4,000 more steps (item 34). The exact commands for every version are in `EXPERIMENTS.md`; training needs the earlier nets, a local checkout of dph's
 DeepCubeA fork and Daanbe's released 8x8 weights. Solving with it, at any size:
 
 ```bash
-python train/beam_gpu.py boards.txt out.csv --model train/models/v23d.pt --amp --blend 0 --W 4000
+python train/beam_gpu.py boards.txt out.csv --model train/models/v28_joint.pt --amp --blend 0 --W 4000
 ```
 
 Training data and models are not committed (`train/data/`, `train/models/` are gitignored).

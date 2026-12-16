@@ -3344,3 +3344,56 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    -0.40 to -0.22, -0.21% at W=2500, every size shorter at both widths, equal time). Caveat: six candidates went into the
    pilot, so the pilot's -0.27% is optimistic; the full stage tests the one locked winner on fresh boards. web/ and README
    unchanged (a later job).
+
+35. Speed settings and very wide scramble runs (report only) (Dec 16 2026; job 020; approved by Hayden in the claude.ai chat,
+   Dec 16 1:06 AM; no dev gate, no benchmark board; nothing adopted; no file in train/ or web/ changed. Runner scripts
+   `train/data/speed/partA.sh`, `run_beam.py`, `reportA.py`, `train/data/scr020/partB.sh`, `reportB.py`; logs and CSVs in
+   `train/data/speed/`, `train/data/scr020/`, results in `results/` (all local / untracked)).
+   How "unset" was run: beam_gpu.py does `os.environ.setdefault("MIOPEN_FIND_MODE", "FAST")`, so a wrapper (`run_beam.py`)
+   keeps the variable absent and runs beam_gpu.py unchanged; each run prints the mode in effect. The unset runs used their own
+   MIOpen database (MIOPEN_USER_DB_PATH / MIOPEN_CUSTOM_CACHE_DIR in `train/data/speed/miopen_unset/`), so this PC's saved
+   MIOpen choices, used by every FAST gate, were not touched. FAST runs went first.
+   A. Settings in the real search. Boards `train/data/v27/check/dev_8.txt`, `dev_10.txt` (20 each, no gate uses them),
+   `--amp --blend 0 --K 12 --retry 0 --batch 20`. Total seconds of run 2 (ratio to FAST/16384), and solutions vs FAST/16384:
+   | Model, size | FAST 16384 | FAST 4096 | unset 16384 | unset 4096 |
+   |---|---|---|---|---|
+   | v23d W=1000, 8x8 | 39.0 s (1.000x) | 33.1 (0.849x), equal | 33.3 (0.854x), 6 boards differ, +4 moves | 26.2 (0.674x), 5 differ, -2 |
+   | v23d W=1000, 10x10 | 105.0 (1.000x) | 82.1 (0.781x), equal | 93.6 (0.891x), 18 differ, +32 | 65.2 (0.620x), 16 differ, -10 |
+   | v27h A=1.2 W=1450, 8x8 | 39.8 (1.000x) | 37.0 (0.931x), equal | 35.9 (0.902x), 6 differ, -10 | 33.4 (0.840x), 5 differ, -6 |
+   | v27h A=1.2 W=1450, 10x10 | 98.7 (1.000x) | 80.6 (0.816x), equal | 91.2 (0.924x), 9 differ, +0 | 71.6 (0.725x), 11 differ, +24 |
+   Run 1 vs run 2 (v23d): FAST 38.9 / 39.0 s (8x8), 104.7 / 105.0 (10x10); FAST 4096 33.1 / 33.1, 83.6 / 82.1; unset 16384
+   90.1 / 33.3, 150.7 / 93.6 (run 1 tunes: +57 s); unset 4096 40.5 / 26.2, 79.9 / 65.2. Every setting gives the same solutions
+   in both runs (20/20). Replay: 480 / 480 valid (summarize.replay), and gen_data path 0 invalid on all 24 files.
+   So: chunk 4096 under FAST is bit-identical to the current search and 0.85x / 0.78x the time (v23d) at 8x8 / 10x10;
+   the default find mode with chunk 4096 is 0.67x / 0.62x, with different (equally valid) solutions, since other kernels give
+   other float results; the change in moves is noise-sized either way (20 boards). With the prefilter the gains are smaller
+   (0.84x / 0.73x), since less of the time is the network. The unset mode costs a one-off tuning run per board size and
+   chunk shape (about 15-60 s here), saved in its database. Not adopted: a change of default search settings changes every
+   gate's timings and, for "unset", its solutions; that is a decision for a later job.
+   B. Hayden's scrambles (not dev or test boards; nothing chosen from them), setting from part A: MIOpen find mode unset
+   (own database) with `--chunk 4096`, the fastest; `--amp --blend 0 --K 12 --retry 0 --batch 1`. No run ran out of GPU
+   memory (16 GB; W=64000 at 10x10 included). Every solution replayed (summarize.replay and gen_data path): all valid.
+   Moves (seconds) per 10x10 board; earlier runs (W=16000, FAST/16384) for comparison:
+   | Run | #0 (MD 650) | #1 (MD 619) | #2 (MD 662) | #3 (MD 616) | #4 (MD 672) | Sum |
+   |---|---|---|---|---|---|---|
+   | v22f2 W=16000 (item 26) | 826 (65) | 817 (65) | 856 (65) | 792 (65) | 850 (65) | 4,141 |
+   | v23d W=16000 (item 29) | 822 (65) | 799 (65) | 842 (65) | 800 (65) | 834 (65) | 4,097 |
+   | v23d W=32000 | 818 (92) | 785 (83) | 844 (90) | 804 (85) | 830 (88) | 4,081 |
+   | v23d W=64000 | 820 (172) | 787 (163) | 832 (172) | 782 (159) | 824 (169) | 4,045 |
+   | v27h A=1.2 W=64000 | 820 (130) | 781 (117) | 836 (126) | 784 (118) | 832 (125) | 4,053 |
+   | v22f2 W=32000 | 822 (92) | 807 (87) | 846 (91) | 790 (84) | 838 (89) | 4,103 |
+   | v28_joint W=16000 | 806 (51) | 793 (45) | 844 (48) | 802 (46) | 824 (46) | 4,069 |
+   | v28_joint W=32000 | 814 (93) | 785 (84) | 842 (90) | 792 (85) | 830 (88) | 4,063 |
+   | v28_joint W=64000 | 812 (172) | 785 (163) | 842 (174) | 784 (162) | 828 (170) | 4,051 |
+   (Older runs: v12b 4,201, the classical baseline 4,449.) Best per board over every run so far: 806 (v28_joint W=16000) / 781
+   (v27h W=64000) / 832 / 782 / 824 (v23d W=64000); sum 4,025, 25 above 4,000 (was 4,089 = 822 / 799 / 842 / 792 / 834).
+   9x9 (MD 366): v23d W=64000 476 (98 s, including the one-off tuning of 9x9 shapes); v27h A=1.2 W=64000 484 (73 s);
+   v28_joint W=16000 476 (29 s), W=64000 482 (85 s). Best 476 (1.3005 x MD; was 482, v22f2 W=16000).
+   Best solutions per board (board, moves, source run, solution): `results/scrambles_10x10_best.txt`,
+   `results/scramble_9x9_best.txt` (untracked).
+   Reading (five boards, so only rough): doubling the width still pays at 10x10 (v23d 4,097 -> 4,081 -> 4,045 at W=16000 ->
+   32000 -> 64000, -0.4% / -0.9%); v28_joint is shorter than v23d at W=16000 (4,069 vs 4,097) and W=32000 (4,063 vs 4,081)
+   but level at W=64000 (4,051 vs 4,045); the prefilter at the same width costs little (4,053 vs 4,045) in 0.74x the time.
+   Single runs at one width on one or five boards vary by about 1% per board (9x9: v28_joint 476 at W=16000, 482 at 64000).
+   The new runs' seconds are under the unset/4096 setting: v28_joint W=16000 took 47 s/board against v23d's 65 at FAST/16384.
+   Elapsed: 09:54-11:32 (A 28 min, B 1 h 10 min); with set-up, replay and write-up about 1 h 50 min.

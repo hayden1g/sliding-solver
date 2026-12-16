@@ -3397,3 +3397,24 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Single runs at one width on one or five boards vary by about 1% per board (9x9: v28_joint 476 at W=16000, 482 at 64000).
    The new runs' seconds are under the unset/4096 setting: v28_joint W=16000 took 47 s/board against v23d's 65 at FAST/16384.
    Elapsed: 09:54-11:32 (A 28 min, B 1 h 10 min); with set-up, replay and write-up about 1 h 50 min.
+
+36. Browser solver: v28_joint (Dec 16 2026; job 021 part A; `web/` with only `model.onnx` changed: v28_joint (item 34) instead
+   of v23d, same 32-channel shape; no training or selection; no publishing). Export: `python web/export_onnx.py
+   train/models/v28_joint.pt`, kept as `web/model.onnx` (614 KB, sha256 d555a13b...). Largest |ONNX - PyTorch| over 64 random
+   boards: 3.8e-6 / 7.6e-6 / 1.5e-5 / 6.1e-5 / 6.1e-5 / 1.2e-4 at 3x3 / 4x4 / 5x5 / 8x8 / 10x10 / 13x13 (limit 0.01). Measured
+   exactly as in items 25 and 28 (headed Chrome, RX 9070 XT via `--use-adapter-luid=0,90035`, the page showed "amd rdna-4"):
+   v23d first (current `model.onnx`), then v28_joint copied over it. Item 28's Playwright driver; playwright-core 1.66.0
+   installed locally in `train/data/web36/` (the earlier copy was in a cleared scratchpad). Files `train/data/web36/` (local).
+   | board | W | net | moves | moves/MD | time | estimate | net time | layers | calls |
+   |---|---|---|---|---|---|---|---|---|---|
+   | 9x9 | 100 | v23d | 504 | 1.377 | 5.5 s | 5.2 s | 5.1 s | 503 | 484 x 384 (10.0 ms), 15 x 256 |
+   | 9x9 | 100 | v28_joint | 518 | 1.415 | 5.7 s | 5.1 s | 5.3 s | 517 | 495 x 384 (10.2 ms), 18 x 256 |
+   | 9x9 | 1000 | v23d | 484 | 1.322 | 29.1 s | 31.2 s | 25.6 s | 483 | 684 x 1408 (26.0 ms), 262 x 1536 (27.1 ms) |
+   | 9x9 | 1000 | v28_joint | 494 | 1.350 | 28.9 s | 29.2 s | 25.5 s | 493 | 667 x 1408 (25.2 ms), 299 x 1536 (26.5 ms) |
+   | 6x6 | 1000 | v23d | 198 | 1.320 | 6.3 s | 6.7 s | 5.5 s | 197 | 149 x 2560 (27.8 ms), 30 x 2432, 11 x 2688 |
+   | 6x6 | 1000 | v28_joint | 196 | 1.307 | 6.1 s | 5.9 s | 5.3 s | 195 | 112 x 2560 (27.3 ms), 61 x 2432, 15 x 2688 |
+   Every solution replayed: the page's own check, and again outside it (`replay.py`): 6 solutions, 0 bad. The v23d reruns repeat
+   item 28 exactly in moves (504 / 484 / 198) and within 1 s in time. `node --test web/test_solver.mjs`: 18 pass, 1 todo, 0 fail.
+   Same speed as v23d (time per call within 3%). On this one 9x9 board v28_joint is longer (+14 / +10 moves at W=100 / 1000),
+   on the 6x6 board 2 shorter; one board per size says nothing about which net is shorter (item 34's dev-board gate: v28_joint
+   -0.31% vs v23d at W=1000; item 35's 9x9 scramble at W=16000-64000: v28_joint 476 / 482, v23d 476 at W=64000).

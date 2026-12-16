@@ -22,6 +22,12 @@ reference's plain beam. Fixed here before any run:
               Pass: against 1000, mean of sizes <= -0.25% with its 95% interval below zero; against 2500, mean of
               sizes <= -0.10%; both: no size above +0.50% and time <= 1.03x (the width was fitted on other boards and
               another number of boards per pass, hence the 3%; at 0.7% per doubling of width, 3% of time is 0.03%).
+  unsolved    (added Dec 16 after the first full run, approved by Hayden, before any arm search of the full stage:
+              v23d at W=1000 left one 10x10 board unsolved there, and v18_dev.verified stops on that.) In the full
+              stage only: a board that either side leaves unsolved (within the beam's 3 x MD + 50 layers, --retry 0) is
+              dropped from BOTH sides at that size and width, in moves and in seconds, and reported as used/attempted
+              with which side failed. More than 2 such boards at any size and width stops without a result. The pilot is
+              unchanged (it had none). Every kept solution is still replayed twice.
   the number  v25_dev.py's: the mean of the six sizes' changes in total moves, paired bootstrap interval (5,000 draws).
 Every solution is replayed twice (v18_dev.verified). A finished search is reused only for the same checkpoint, boards and
 command (.stamp). The two stages' boards are checked to be disjoint. No benchmark board, DCA test row, Korf-50 or
@@ -36,6 +42,11 @@ import subprocess
 import sys
 import time
 
+import csv
+import tempfile
+
+import numpy as np
+
 import compare
 import v18_dev as g
 from v25_dev import SIZES, report
@@ -45,6 +56,57 @@ FULL = {1000: dict(mean=-0.25, worst=0.50, time=1.03, interval=True),
         2500: dict(mean=-0.10, worst=0.50, time=1.03, interval=False)}
 SEEDS = {"pilot": 68, "full": 69}
 STEP, GUESS, LIMIT, TRIES = 50, 0.95, 0.97, 3
+MAX_DROPPED = 2
+
+
+def verified_partial(path, boards, n, generator, board_file):
+    """v18_dev.verified, but an unsolved board is allowed: its length is -1. Returns (lengths, seconds per board).
+    Every solved row is replayed in Python and by gen_data path (sp::verify), which must agree on ids and lengths."""
+    count = len(boards)
+    lengths = np.full(count, -1, dtype=np.int64)
+    secs = np.full(count, np.nan)
+    with path.open(newline="") as f:
+        for row in csv.DictReader(f):
+            i = int(row["id"])
+            if not 0 <= i < count or not np.isnan(secs[i]):
+                raise ValueError(f"{path}: duplicate or invalid id {i}")
+            dt = float(row["seconds"])
+            if not np.isfinite(dt) or dt <= 0:
+                raise ValueError(f"{path}: invalid timing for {i}")
+            secs[i] = dt
+            sol = row["solution"]
+            if row["valid"] == "1" and not set(sol).difference("UDLR") and g.replay(boards[i], n, sol):
+                lengths[i] = len(sol)
+    if np.isnan(secs).any():
+        raise ValueError(f"{path}: missing rows")
+    solved = np.flatnonzero(lengths >= 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, out = Path(tmp) / "run.csv", Path(tmp) / "verify.bin"
+        clean.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+        subprocess.run([generator, "path", board_file, clean, out], check=True)
+        d = g.read_spd1(out)
+        ids, idx = np.unique(d["board"], return_index=True)
+        if (not np.array_equal(ids, solved) or not np.array_equal(d["label"][idx], lengths[solved])
+                or not np.array_equal(d["cells"][idx], np.asarray(boards)[solved])):
+            raise ValueError(f"{path}: C++ verification disagrees")
+    print(f"{path.stem}: {len(solved)}/{count} verified, {secs.sum() / count:.3f} s/board", flush=True)
+    return lengths, secs
+
+
+def drop_unsolved(runs, width, names):
+    """The full stage's rule for unsolved boards: drop a board from every side at that size and width."""
+    for n in SIZES:
+        L = {m: runs[width, n, m][0] for m in names}
+        keep = np.all([L[m] >= 0 for m in names], axis=0)
+        gone = np.flatnonzero(~keep)
+        if len(gone):
+            who = "; ".join(f"board {i}: unsolved by {', '.join(m for m in names if L[m][i] < 0)}" for i in gone)
+            print(f"W={width} {n}x{n}: {keep.sum()}/{len(keep)} boards used ({who})", flush=True)
+        if len(gone) > MAX_DROPPED:
+            sys.exit(f"More than {MAX_DROPPED} unsolved boards at {n}x{n}, W={width}. Stop without a result.")
+        for m in names:
+            lengths, secs = runs[width, n, m]
+            runs[width, n, m] = (lengths[keep], float(secs[keep].sum()))
 
 
 def arm_name(a):
@@ -62,8 +124,8 @@ def even_batch(count, width, alpha):
 
 
 class Stage:
-    def __init__(self, args, stage, count, others):
-        self.args, self.dest, self.count = args, args.root / stage, count
+    def __init__(self, args, stage, count, others, partial=False):
+        self.args, self.dest, self.count, self.partial = args, args.root / stage, count, partial
         self.dest.mkdir(parents=True, exist_ok=True)
         self.deadline = time.monotonic() + args.minutes * 60
         self.boards, self.starts, self.bhash = {}, {}, {}
@@ -100,14 +162,17 @@ class Stage:
                 subprocess.run(cmd, check=True, timeout=max(0, self.deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 sys.exit(f"{self.dest.name} time budget exhausted. Stop without a result.")
-        res = g.verified(out, self.starts[n], n, a.generator)
+        if self.partial:
+            res = verified_partial(out, self.starts[n], n, a.generator, self.boards[n])
+        else:
+            res = g.verified(out, self.starts[n], n, a.generator)
         stamp.write_text(want)  # only a run that verified can be reused
         return res
 
     def sweep(self, runs, label, tag, net, width, alpha):
         for n in SIZES:
             runs[label, n, tag] = self.search(n, tag, net, width, alpha)
-        return sum(runs[label, n, tag][1] for n in SIZES)
+        return sum(np.sum(runs[label, n, tag][1]) for n in SIZES)
 
 
 def pilot(args, ref, net):
@@ -173,11 +238,12 @@ def full(args, ref, net):
     if any(passed.get(m) != g.fingerprint(m) for m in (ref, net)):
         sys.exit("Checkpoint changed since pilot. Stop.")
     name, v = passed["winner"], passed["arm"]
-    st = Stage(args, "full", args.full_boards, ("pilot",))
+    st = Stage(args, "full", args.full_boards, ("pilot",), partial=True)
     runs = {}
     for width in FULL:
         st.sweep(runs, width, ref, ref, width, 0)
         st.sweep(runs, width, name, net, widen(width, v["mult"]), v["alpha"])
+        drop_unsolved(runs, width, (ref, name))
     print(f"{name}: prefilter {v['alpha']:g} at widths {', '.join(str(widen(w, v['mult'])) for w in FULL)} "
           f"against {ref} at {', '.join(map(str, FULL))}")
     good = True

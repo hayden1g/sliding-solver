@@ -60,7 +60,21 @@ def fake_verified(path, boards, n, generator):
 
 real_run = subprocess.run
 dv.subprocess.run = fake_run
-dv.g.verified = fake_verified
+dv.g.verified = fake_verified  # noqa: the default verifier
+unsolved = {}                                   # (tag, width, n) -> board ids left unsolved
+
+
+def fake_partial(path, boards, n, generator, board_file):
+    """The full stage's verifier: per-board seconds, -1 for an unsolved board."""
+    L, secs = dv.g.verified(path, boards, n, generator)
+    tag, rest = path.stem.rsplit("_w", 1)
+    L = np.array(L, dtype=float)
+    L[list(unsolved.get((tag, int(rest.split("_")[0]), n), ()))] = -1
+    return L, np.full(len(boards), secs / len(boards))
+
+
+real_partial = dv.verified_partial
+dv.verified_partial = fake_partial
 dv.g.fingerprint = lambda name: hashes[name]
 
 
@@ -163,7 +177,60 @@ try:
         code, text = run(tmp, "full")
         assert code == "No pass. Keep the plain beam with ref." and "-0.400%" in text, (code, text[-500:])
         dv.g.verified = fake_verified
-        print("2. full: seeds, the winner's two widths, both means, the interval, time <= 1.03x: ok")
+        # unsolved boards (added Dec 16): dropped from both sides at that size and width, in moves and seconds
+        delta["a1.5"] = {1500: -4, 3750: -2}
+        unsolved[("ref", 1000, 10)] = [3]
+        unsolved[("a1.5", 3750, 6)] = [0, 5]
+        code, text = run(tmp, "full")
+        assert code == "ok" and "full pass: a1.5" in text, (code, text[-600:])
+        assert "W=1000 10x10: 7/8 boards used (board 3: unsolved by ref)" in text, text[-900:]
+        assert "W=2500 6x6: 6/8 boards used (board 0: unsolved by a1.5; board 5: unsolved by a1.5)" in text
+        assert text.count("boards used") == 2 and "a1.5 vs ref W=1000 10x10: -0.400%" in text
+        captured = {}
+        real_drop = dv.drop_unsolved
+
+        def spy(runs, width, names):
+            real_drop(runs, width, names)
+            captured.update({k: v for k, v in runs.items() if k[0] == width})
+        dv.drop_unsolved = spy
+        run(tmp, "full")
+        dv.drop_unsolved = real_drop
+        assert len(captured[1000, 10, "ref"][0]) == 7 and len(captured[1000, 10, "a1.5"][0]) == 7
+        assert abs(captured[1000, 10, "ref"][1] - 7 * 10.0) < 1e-9          # seconds of the 7 kept boards only
+        assert len(captured[1000, 9, "ref"][0]) == 8
+        unsolved[("a1.5", 1500, 7)] = [1, 2, 4]                               # three at one size: stop
+        code, text = run(tmp, "full")
+        assert code == "More than 2 unsolved boards at 7x7, W=1000. Stop without a result.", code
+        unsolved.clear()
+        # the verifier itself, on a real CSV (the C++ check is replaced)
+        with tempfile.TemporaryDirectory() as t2:
+            t2 = Path(t2)
+            b0, b1 = [1, 2, 3, 4, 5, 6, 7, 0, 8], [1, 2, 3, 4, 5, 6, 0, 7, 8]
+            f = t2 / "x_w10_3.csv"
+            f.write_text("id,solution,valid,seconds\n0,L,1,0.5\n1,,0,2.0\n")
+            real_run, real_read = dv.subprocess.run, dv.g.read_spd1
+            dv.subprocess.run = lambda cmd, check=True: None
+            dv.g.read_spd1 = lambda p: {"board": np.array([0, 0]), "label": np.array([1, 0]),
+                                        "cells": np.array([b0, [1, 2, 3, 4, 5, 6, 7, 8, 0]])}
+            try:
+                L, secs = real_partial(f, [b0, b1], 3, "gen", t2 / "dev_3.txt")
+                assert L.tolist() == [1, -1] and secs.tolist() == [0.5, 2.0]
+                dv.g.read_spd1 = lambda p: {"board": np.array([0, 1]), "label": np.array([1, 2]), "cells": np.array([b0, b1])}
+                try:
+                    real_partial(f, [b0, b1], 3, "gen", t2 / "dev_3.txt")
+                    raise AssertionError("accepted")
+                except ValueError as e:
+                    assert "disagrees" in str(e)
+                f.write_text("id,solution,valid,seconds\n0,L,1,0.5\n")
+                try:
+                    real_partial(f, [b0, b1], 3, "gen", t2 / "dev_3.txt")
+                    raise AssertionError("accepted")
+                except ValueError as e:
+                    assert "missing rows" in str(e)
+            finally:
+                dv.subprocess.run, dv.g.read_spd1 = real_run, real_read
+        print("2. full: seeds, the winner's two widths, both means, the interval, time <= 1.03x, unsolved boards dropped "
+              "from both sides (moves and seconds), more than 2 stops, the verifier: ok")
 
         # 3. stops
         hashes["q"] = "changed"

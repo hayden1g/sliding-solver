@@ -47,7 +47,9 @@ each), following `AGENTS.md`.
 - v24 (item 31, Dec 15; Astra's design): mining v23d's own beam across the transpose, NOT ADOPTED (pilot: v24 -0.04% vs v23d;
   re-mining at the student's cutoff +0.17% vs transposed copies, which were level with plain round-3 data). A plain 4,000-step
   update alone gave -0.09% vs v23d there, so item 30 (no control) may partly be extra steps. Report only: its round-3 controls
-  v24_self / v24_flip were -0.20% / -0.21% vs v23d (intervals below zero) but could not advance by design; untested at the full gate.
+  v24_self / v24_flip were -0.20% / -0.21% vs v23d (intervals below zero) but could not advance by design.
+- v26 (item 32, Dec 15): full gate for v24_flip (chosen from item 31's report-only pilot lines), NOT ADOPTED. Fresh boards vs
+  v23d: -0.175% mean of sizes at W=1000 (interval -0.27 to -0.09; rule -0.20%), -0.154% at W=2500, every size shorter, 1.00x time.
 - Previous best: **v22f2** (item 23, Dec 13-14): v16s + 4,000 steps of its own recipe (`train/v22_ft.py --init v16s.pt --steps 4000
   --lr 2e-4`) with the wide-beam violation sets `wl_8x8/9x9/10x10.npz@1` added (positions v16s's W=4000 beam ranks below 1000 yet
   keeps alive 32+ layers). Passed the predeclared full gate on fresh dev boards: vs v16s -0.96% pooled at 8-10, W=1000 (-0.55 / -0.56 /

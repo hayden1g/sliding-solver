@@ -3030,3 +3030,37 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    8-10 -0.22%), and a plain 4,000-step update alone was itself -0.09% vs v23d (-0.18 to -0.01; 8-10 -0.06%). Item 30 had no
    control arm; on this evidence part of its v25a / v25m gains vs v23d (-0.09% / -0.13%) may be the extra steps alone (items 23 and
    27 measured that control at -0.03% and +0.00%).
+
+32. v26: full gate for v24_flip (chosen after item 31's pilot) (Dec 15 2026; job 015; approved by Hayden in the claude.ai chat;
+   code `train/v26_dev.py` (133c6c9, test `train/test_v26.py` all passed), log `train/data/v26/full.log`, files in
+   `train/data/v26/full/` (local); dev boards only).
+   Why: item 31's pilot let only v24 advance. Its report-only lines put the two round-3 controls at v24_self -0.198% (-0.291 to
+   -0.101) and v24_flip -0.209% (-0.306 to -0.117) vs v23d, both meeting the pilot rule (<= -0.15%, no size above +0.50%, time
+   <= 1.10x); v24_flip has the lower mean, so it is the one candidate. `train/models/v24_flip.pt` is unchanged since item 31
+   (sha256 512da2e8c3243fe9...).
+   Setup: v25_dev.py's full stage and rule, unchanged: reference v23d; 120 fresh boards per size 5x5-10x10 (seed prefix 65;
+   `--chosen-from train/data/v24/v24_pilot_{n}.txt` refuses any board shared with item 31's pilot, none found); W=1000 and
+   W=2500, K=12, `--amp --blend 0 --retry 0`. Full pass = W=1000 mean of sizes <= -0.20% with the interval entirely below zero,
+   no size above +0.50%, time <= 1.05x; and W=2500 mean <= -0.10%, no size above +0.50%, time <= 1.05x.
+   Every run 120/120 solved and verified by the script; independent replay (`train/data/v26_replay.py full`) 2,880 / 2,880
+   valid, means match. Mean moves (s/board):
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v23d W=1000 | 103.24 (0.201) | 179.77 (0.368) | 285.30 (0.795) | 428.88 (1.404) | 611.40 (2.714) | 844.52 (4.292) |
+   | v24_flip W=1000 | 103.12 (0.200) | 179.55 (0.369) | 284.98 (0.792) | 428.57 (1.405) | 609.77 (2.709) | 841.40 (4.315) |
+   | v23d W=2500 | 102.88 (0.358) | 178.97 (0.748) | 283.18 (1.756) | 425.01 (3.218) | 606.10 (6.356) | 837.23 (10.174) |
+   | v24_flip W=2500 | 102.79 (0.359) | 178.78 (0.749) | 282.83 (1.753) | 424.62 (3.216) | 605.25 (6.352) | 834.02 (10.189) |
+   Printed (v24_flip vs v23d; 5x5 / 6x6 / 7x7 / 8x8 / 9x9 / 10x10 %, short/equal/long; summary line):
+   W=1000: -0.113 (10/106/4) / -0.121 (26/80/14) / -0.111 (40/42/38) / -0.070 (52/24/44) / -0.267 (64/8/48) / -0.369 (67/7/46);
+   "5-10 mean of sizes -0.175% (95% paired bootstrap -0.265 to -0.088%); 8-10 pooled -0.268% (-0.416 to -0.116%); time 1.002x".
+   W=2500: -0.081 (6/113/1) / -0.102 (17/94/9) / -0.124 (36/56/28) / -0.090 (49/23/48) / -0.140 (60/12/48) / -0.384 (71/9/40);
+   "5-10 mean of sizes -0.154% (95% paired bootstrap -0.226 to -0.080%); 8-10 pooled -0.238% (-0.369 to -0.108%); time 1.000x".
+   "v24_flip: misses the full rule" / "No pass. Keep v23d." (the script exits 1 there by design).
+   It misses on one condition only: the W=1000 mean of sizes, -0.175% against -0.20%. Everything else holds: the interval is below
+   zero, every size is better at both widths, W=2500 is -0.154% (rule -0.10%), and time is 1.00x.
+   Caveat: the candidate was picked from report-only pilot lines after seeing them, so a pass is weaker evidence than a pre-declared
+   one, although the full boards are fresh.
+   Elapsed: gate 15:57-18:08 (2 h 11 min); with tests, replay and write-up, about 2 h 15 min.
+   Result: NOT ADOPTED; v23d stays the best net. v24_flip is consistently a little shorter than v23d on fresh boards (-0.18% / -0.15%,
+   largest at 10x10: -0.37% / -0.38%), close to its pilot's -0.21%. That is about the size item 30 expected from a third round
+   (~-0.13%), below this gate's -0.20% bar.

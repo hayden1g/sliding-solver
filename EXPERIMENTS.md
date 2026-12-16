@@ -3065,6 +3065,173 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    largest at 10x10: -0.37% / -0.38%), close to its pilot's -0.21%. That is about the size item 30 expected from a third round
    (~-0.13%), below this gate's -0.20% bar.
 
+33. v27: the network predicts its own children (move head as prefilter), at equal time (Dec 15-16 2026; job 016, finished
+   by job 019; designed by Claude (Fable 5.2) in the claude.ai chat; code `train/model.py` (QNet), `train/beam_gpu.py`
+   (proxy 'head'), `train/v27_head.py`, `train/v27_dev.py`, `train/prof_net.py`, tests `train/test_qhead.py`, `test_v27.py`
+   (e6ccafa; the unsolved-board rule 6d46e1e); logs `train/data/v27/head.log`, `pilot.log`, `full.log`, `full2.log`, checks
+   in `train/data/v27/check/`, probe in `train/data/v27/miopen_probe/`, job notes `train/data/v27_job/` (local); net
+   `train/models/v27h.pt` (sha256 13094ed66e74c2b4...; v23d 3966ca6ea43ab0f8...); dev boards only. Item 34 was written first.)
+   Idea. Item 30's profile: the network is 95% of search time, and it scores every child (~2.7 per kept position) although
+   only W are kept. Width is the one thing that has always paid (about -0.7% per doubling near W=1000), so a cheaper layer
+   is a wider beam. Item 17 skipped children with a crude proxy (parent's score + c x dMD) and lost more than the time bought.
+   New here: a small "move head" (`model.QNet`: an MLP on the input planes in the 5x5 window around the blank and the
+   trunk's features after blocks 2, 4, 6, 8 in the 3x3 window) predicts, for each of the four moves, how much the rest of
+   the network's own score changes: score(child) ~ score(parent) + dMD + q[move]. It is read off while the parent is scored
+   (no extra network call). With `--prefilter A --proxy head` the network scores only each board's best ceil(A x W)
+   children by that proxy. The trunk is frozen and the head is fitted to the frozen network's own differences (no labels,
+   no teacher), so every score, and the plain beam, are exactly v23d's.
+   Prior art: reading the children's values off the parent is Q* search (Agostinelli et al. 2021, by DeepCubeA's authors),
+   where a Q-network replaces the value network. Here the head only decides which children the value network scores;
+   every kept position is still scored exactly.
+   Claude's sandbox findings (CPU; v23d; positions from wls2_6x6 / wl3_8x8, the last 20% / 10% of boards held out):
+    a. The change in score from parent to child (6x6): std 0.89 moves. A move that lowers MD lowers the score by only 0.17
+       on average (std 0.88); one that raises MD raises it by 0.67 (std 0.69). Item 17's proxy (c x dMD) explains 15% of
+       the variance, the best constant per sign 23%.
+    b. Where the change sits: 49% / 79% / 93% of the summed |per-cell change| lies within 1 / 2 / 3 cells of the blank.
+    c. What a head on FROZEN features can explain (held-out R2 of the change in excess, 6x6): trunk features in the 3x3
+       window alone 0.59 (270k positions); + the input planes in the 5x5 window 0.77; input planes in a 7x7 window with no
+       trunk features at all 0.69; + features after blocks 2, 4, 6 0.78 (112k positions; train 0.93, so more data helps).
+       The shipped head (v27_head.py defaults, 4,000 CPU steps of 256): 0.80 at 6x6 (rmse 0.45), 0.81 at 8x8 (2,500 steps).
+    d. Ruled out: (1) training the trunk too (lr 1e-4: no better than frozen; lr 5e-4: the score itself drifts by 1-3
+       moves); (2) early exit, an auxiliary head after block 1 / 2 that predicts the final score of the child itself:
+       R2 of the child-minus-parent change 0.24 / 0.47 at 18-35% of an evaluation, worse than the free head.
+    e. In the beam (6x6, 24 boards of v25's pilot set, W=100; plain = 182.21 moves, 44,958 positions scored per board).
+       Share of each layer's kept positions that the proxy ranks within A x W, A = 1 / 1.25 / 1.5 / 2: item 17's parent
+       proxy 70.5 / 80.1 / 87.3 / 96.2%; the head 84.9 / 94.1 / 98.1 / 99.9%. Prefiltered beam at the same W (change in
+       moves, positions scored): head A=1 +0.41%, 0.40x; A=1.15 +0.05%, 0.46x; A=1.25 +0.32%, 0.50x; A=1.5 +0.14%, 0.59x
+       (noise about 0.25%); parent proxy A=1.5 +0.91%, 0.60x. For scale: plain W=250 is 1.0% shorter than plain W=100 at
+       2.5x the positions. At equal positions scored (0.98x of plain W=100): head A=1 at W=250 -0.87% (shorter / equal /
+       longer on 13 / 9 / 2 boards), head A=1.25 at W=200 -0.87% (14 / 9 / 1); plain W=250 on the same boards -1.14% at
+       2.45x the positions. 8x8 (8 boards, W=100, a head trained on wl3_8x8 only; plain = 456.62 moves, 122,210 positions
+       per board): share kept within A x W 83.7 / 93.2 / 97.7 / 99.8%; head A=1 at W=100 -0.22% (3 / 1 / 4) at 0.37x the
+       positions; at equal positions (0.98-0.99x): A=1 at W=270 -0.38% (4 / 2 / 2), A=1.25 at W=216 -1.53% (7 / 0 / 1).
+       A head trained on 6x6 only, used at 5x5 (5 boards, W=60): 85.4 / 94.5 / 98.2 / 99.8%: it carries across sizes.
+    f. An exact head (test_qhead.py part 2: a toy scorer whose head returns the true differences) gives the plain beam's
+       solutions letter for letter at A = 1, 1.5, 3 while scoring W positions per layer at A = 1.
+   Tests: all 18 test files "all passed" (every train/test_*.py, v21_test, v24_test; `train/data/v27_job/tests.out`).
+   Head (step 1; `v27_head.py --init v23d.pt --amp --steps 30000 --batch 2048`, defaults lr 2e-3, hidden 256, taps 2,4,6,8,
+   10% of each file's boards held out; the 18 layer files of v23d's and v22f2's own beams: wls2 5-7, wl3 8-10, we 5-10,
+   wls 5-7, wl2 8-10). Training positions per size 5x5 ... 10x10: 923,392 / 1,336,064 / 1,703,040 / 1,565,824 / 2,251,520 /
+   3,120,896; held out 101,504 / 152,704 / 192,000 / 173,696 / 250,880 / 347,136. Held-out R2 / rmse (moves) of the change:
+   | Step (s) | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 | Mean R2 |
+   |---|---|---|---|---|---|---|---|
+   | 0 (2.8) | -.042 / 1.026 | -.045 / .983 | -.045 / .962 | -.049 / .945 | -.042 / .911 | -.042 / .907 | -.044 |
+   | 10000 (330) | .843 / .398 | .836 / .390 | .831 / .387 | .827 / .384 | .822 / .377 | .812 / .386 | .828 |
+   | 20000 (655) | .856 / .381 | .849 / .373 | .845 / .370 | .842 / .367 | .839 / .358 | .830 / .367 | .843 |
+   | 30000 (981) | .860 / .376 | .853 / .368 | .849 / .366 | .846 / .362 | .843 / .354 | .835 / .361 | .848 |
+   (by_sign_rmse at step 0: .784 / .773 / .764 / .751 / .716 / .711.) "saved train\models\v27h.pt: every weight of
+   train/models/v23d.pt unchanged, scores equal on held-out positions of every size; head R2 mean 0.8478". GO (rule >= 0.60).
+   Checks (step 2; 20 boards per size no stage uses, prefix 67). (a) Plain beam, 8x8, W=1000: v23d and v27h give identical
+   solutions on 20/20 boards (427.70 mean, 1,135,808 positions scored per board, about 1.96 s/board). (b) Share of each
+   layer's kept positions that the head ranks within A x W (`--prefilter-check`, W=1000), and positions scored per board:
+   | Size | A=1 | A=1.25 | A=1.5 | A=2 | Positions/board |
+   |---|---|---|---|---|---|
+   | 5x5 | 88.61% | 96.79% | 99.37% | 99.99% | 223,664 |
+   | 6x6 | 88.02 | 96.48 | 99.29 | 99.98 | 436,930 |
+   | 7x7 | 87.54 | 96.19 | 99.16 | 99.97 | 739,299 |
+   | 8x8 | 86.78 | 95.63 | 98.95 | 99.96 | 1,135,810 |
+   | 9x9 | 86.36 | 95.34 | 98.81 | 99.95 | 1,675,713 |
+   | 10x10 | 85.83 | 94.96 | 98.66 | 99.94 | 2,322,627 |
+   Pilot (step 3; 100 fresh boards per size, prefix 68, `--alphas 1,1.2,1.5`; 21:35-23:06 Dec 15). Rule (fixed in the
+   docstring before any run): the arm's width is fitted by time alone so it takes <= 0.97x the reference's seconds (first
+   guess 0.95 x 1000 / its equal-width time ratio, rounded to 50; at most three widths); pass = mean of sizes <= -0.20%,
+   no size above +0.50%; winner = the lowest mean. Every run 100/100 solved and verified by the script; independent replay
+   (`train/data/v27_replay.py pilot`) 4,200 / 4,200 valid. Mean moves (s/board):
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v23d W=1000 | 102.45 (0.212) | 177.33 (0.367) | 286.44 (0.789) | 428.30 (1.366) | 609.32 (2.639) | 845.81 (4.187) |
+   | A=1 W=1000 | 102.41 (0.193) | 177.45 (0.297) | 286.58 (0.531) | 429.50 (0.839) | 612.36 (1.443) | 848.91 (2.215) |
+   | A=1 W=1650 | 102.29 (0.235) | 176.71 (0.388) | 285.54 (0.727) | 426.90 (1.218) | 607.64 (2.179) | 844.95 (3.416) |
+   | A=1.2 W=1000 | 102.45 (0.208) | 177.33 (0.323) | 286.78 (0.571) | 428.36 (0.937) | 610.28 (1.639) | 848.11 (2.505) |
+   | A=1.2 W=1450 | 102.31 (0.237) | 176.73 (0.391) | 285.46 (0.733) | 426.64 (1.223) | 607.54 (2.194) | 843.65 (3.373) |
+   | A=1.5 W=1000 | 102.45 (0.228) | 177.33 (0.365) | 286.36 (0.666) | 427.88 (1.121) | 609.06 (1.984) | 847.11 (3.054) |
+   | A=1.5 W=1200 | 102.39 (0.237) | 176.99 (0.400) | 285.82 (0.735) | 427.80 (1.233) | 608.08 (2.204) | 845.03 (3.377) |
+   Printed vs v23d (5x5 / 6x6 / 7x7 / 8x8 / 9x9 / 10x10 %, short/equal/long; mean of sizes (95% paired bootstrap); 8-10
+   pooled; time):
+   Equal width (report only): A=1 -0.039 (4/94/2) / +0.068 (9/76/15) / +0.049 (26/44/30) / +0.280 (26/27/47) / +0.499
+   (29/12/59) / +0.367 (39/7/54); +0.204% (+0.118 to +0.292); +0.390% (+0.229 to +0.555); 0.577x.
+   A=1.2 +0.000 (1/98/1) / +0.000 (9/80/11) / +0.119 (17/54/29) / +0.014 (36/26/38) / +0.158 (40/12/48) / +0.272 (38/9/53);
+   +0.094% (+0.017 to +0.174); +0.176% (+0.040 to +0.325); 0.647x.
+   A=1.5 +0.000 (0/100/0) / +0.000 (2/96/2) / -0.028 (9/85/6) / -0.098 (18/67/15) / -0.043 (32/48/20) / +0.154 (33/25/42);
+   -0.002% (-0.057 to +0.054); +0.033% (-0.089 to +0.162); 0.776x.
+   Fitted widths (each arm's first guess already met the time limit: one width tried each):
+   "a1: width 1650, time 0.854x": -0.156 (9/90/1) / -0.350 (29/63/8) / -0.314 (39/41/20) / -0.327 (50/25/25) / -0.276
+   (50/11/39) / -0.102 (49/5/46); -0.254% (-0.344 to -0.165); -0.209% (-0.356 to -0.057); meets.
+   "a1.2: width 1450, time 0.853x": -0.137 (8/91/1) / -0.338 (24/72/4) / -0.342 (40/44/16) / -0.388 (44/30/26) / -0.292
+   (53/13/34) / -0.255 (52/7/41); -0.292% (-0.373 to -0.209); -0.297% (-0.431 to -0.160); meets.
+   "a1.5: width 1200, time 0.856x": -0.059 (3/97/0) / -0.192 (16/81/3) / -0.216 (28/62/10) / -0.117 (29/52/19) / -0.204
+   (45/29/26) / -0.092 (49/9/42); -0.147% (-0.215 to -0.074); -0.134% (-0.264 to -0.002); misses.
+   Summary lines: "a1: prefilter 1: at equal width +0.204% in 0.577x the time; at width 1650 (1.65x) -0.254% in 0.854x";
+   "a1.2: prefilter 1.2: at equal width +0.094% in 0.647x the time; at width 1450 (1.45x) -0.292% in 0.853x"; "a1.5:
+   prefilter 1.5: at equal width -0.003% in 0.776x the time; at width 1200 (1.20x) -0.146% in 0.856x" (the summary rounds
+   from unrounded numbers); "pilot pass: a1.2". The prefilter is slower per board at 5x5/6x6 (fixed costs) and faster at 8-10.
+   Full gate, first attempt (step 4, 23:06-23:26 Dec 15; 120 fresh boards per size, prefix 69): stopped with
+   "ValueError: train\data\v27\full\v23d_w1000_10.csv: only 119/120 verified". The REFERENCE, v23d's plain beam at W=1000
+   (--retry 0), left 10x10 board 10 (MD 604) unsolved within the cap of 3 x MD + 50 = 1,862 layers; deterministic (alone:
+   0/1 again, 68 s). The same board: v23d at W=2500 solves it in 882 moves (1.46 x MD), the arm (A=1.2, W=1450) in 792.
+   EXPERIMENTS.md records no earlier gate with an unsolved board in the reference. Job 016 was blocked there (016.blocked).
+   Unsolved-board rule (decided by Hayden in the claude.ai chat, Dec 15 11:59 PM; added to v27_dev.py's docstring Dec 16 by
+   job 019, 6d46e1e, after the first full attempt and before any arm search of the full stage). In the full stage only: a
+   board that either side leaves unsolved is dropped from BOTH sides at that size and width, in moves and in seconds, and
+   reported as used/attempted with the failing side; more than 2 at any size and width stops without a result. The pilot
+   is unchanged. Reason: it neither charges nor credits time for a failure, keeps --retry 0, and reuses the finished
+   searches. Tests: test_v27.py and test_qhead.py "all passed".
+   Full gate (job 019, 08:02-09:50 Dec 16; `train/data/v27/full2.log`). v23d W=1000 at 5x5-9x9 reused by their stamps from
+   the first attempt; 10x10 rerun (board 10 unsolved again, same 845.30 mean on the other 119). Arm: A=1.2 at 1.45x the
+   width (W=1450 and 3600). Every arm run 120/120 solved; the script verified every solved solution; independent replay
+   (`train/data/v27_replay.py full`) 2,879 valid of 2,880 rows, the one other row being v23d's unsolved board 10 (empty
+   solution, valid=0). Mean moves over all solved boards (s/board):
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v23d W=1000 | 102.17 (0.200) | 178.18 (0.365) | 285.53 (0.773) | 431.67 (1.369) | 610.59 (2.777) | 845.30 (4.619), 119/120 |
+   | A=1.2 W=1450 | 102.07 (0.221) | 177.69 (0.372) | 284.82 (0.707) | 430.37 (1.198) | 609.01 (2.139) | 842.54 (3.280) |
+   | v23d W=2500 | 101.75 (0.358) | 177.04 (0.741) | 283.55 (1.759) | 428.58 (3.242) | 605.77 (6.345) | 838.14 (10.139) |
+   | A=1.2 W=3600 | 101.68 (0.412) | 176.78 (0.781) | 283.13 (1.592) | 426.63 (2.786) | 603.48 (5.075) | 835.12 (7.839) |
+   (A=1.2 W=1450 at 10x10 on the 119 kept boards: 842.97.) Positions scored per board, arm / v23d: W=1000 164,332 / 222,273,
+   296,596 / 430,591, 483,239 / 732,329, 736,945 / 1,145,380, 1,047,764 / 1,655,914, 1,454,180 / 2,349,449 (0.74 / 0.69 /
+   0.66 / 0.64 / 0.63 / 0.62x); W=2500 401,660 / 544,340, 728,110 / 1,061,208, 1,188,391 / 1,808,628, 1,809,532 / 2,833,989,
+   2,573,500 / 4,101,511, 3,574,409 / 5,766,480 (0.74 / 0.69 / 0.66 / 0.64 / 0.63 / 0.62x).
+   Printed: "W=1000 10x10: 119/120 boards used (board 10: unsolved by v23d)" (the only such line; W=2500 used every board).
+   "a1.2: prefilter 1.2 at widths 1450, 3600 against v23d at 1000, 2500".
+   W=1000: -0.098 (6/113/1) / -0.271 (25/88/7) / -0.251 (40/57/23) / -0.301 (54/35/31) / -0.259 (62/17/41) / -0.276 (64/7/48);
+   "5-10 mean of sizes -0.243% (95% paired bootstrap -0.324 to -0.162%); 8-10 pooled -0.277% (-0.422 to -0.123%); time 0.784x".
+   W=2500: -0.066 (3/117/0) / -0.151 (17/101/2) / -0.147 (31/78/11) / -0.455 (64/34/22) / -0.380 (72/13/35) / -0.360 (63/11/46);
+   "5-10 mean of sizes -0.260% (95% paired bootstrap -0.330 to -0.194%); 8-10 pooled -0.388% (-0.541 to -0.250%); time 0.819x".
+   "a1.2: misses the full rule" / "No pass. Keep the plain beam with v23d." (the script exits 1 there by design).
+   It misses on one condition only: the W=1000 mean of sizes, -0.243% against -0.25%. Everything else holds: the W=1000
+   interval is below zero, every size is shorter at both widths, W=2500 is -0.260% (rule -0.10%), time 0.78x / 0.82x
+   (rule 1.03x).
+   Time per size, arm / v23d on the kept boards: W=1000 1.108 / 1.019 / 0.915 / 0.875 / 0.770 / 0.710x; W=2500 1.152 /
+   1.053 / 0.905 / 0.859 / 0.800 / 0.773x. The full times are lower than the pilot's 0.853x for three reasons that do not
+   come from the prefilter: seconds are per-pass means, and v23d's 10x10 pass holding the unsolved board ran at 4.91
+   s/board against 4.33 for the other pass (it searched to the cap), which the drop rule does not undo; with 120 boards
+   the arm searches each size in one pass and v23d in two (the docstring's 3% allowance was for this); and v23d's 5x5-9x9
+   W=1000 searches were run in an earlier process (e.g. 9x9 2.777 s/board here vs 2.639 in the pilot). So the arm had
+   time to spare: a wider beam might have passed, but the width was fixed by the pilot and is not refitted on these boards.
+   Step 5 probe (report only; `prof_net.py --model v23d.pt`, 65,536 positions x 3; MIOpen's databases for the unset and
+   NORMAL runs in new folders under `train/data/v27/miopen_probe/`). Positions/s and ratio to the first line:
+   FAST, 8x8: the beam (fp16 autocast, chunk 16384) 960,250 1.00x; fp32 554,865 0.58x (largest score difference 0.0824);
+   bfloat16 1,368 0.00x (0.6993); channels-last 950,509 0.99x (0); 3x3 convolutions as unfold + matmul 20,751 0.02x
+   (0.0793); chunk 4096 1,151,258 1.20x (0); chunk 65536 1,355 0.00x (0.0793); input planes alone 17,994,015/s = 5.3% of
+   the beam's time per position; cudnn.benchmark 973,666 1.01x, again 962,955 1.00x (0).
+   FAST, 10x10: the beam 612,441 1.00x; fp32 353,664 0.58x (0.1337); bf16 1,361 0.00x (1.1393); channels-last 600,376
+   0.98x (0); unfold 20,084 0.03x (0.1028); chunk 4096 704,321 1.15x (0); then the 10-minute limit (chunk 65536).
+   MIOPEN_FIND_MODE unset (`--quick`): 8x8 1,170,222 / benchmark 1,168,083 / again 1,178,685; 10x10 686,443 / 687,172 /
+   687,176. NORMAL (`--quick`): 8x8 1,172,955 / 1,168,921 / 1,179,977; 10x10 686,007 / 687,656 / 687,987.
+   So on this fixed shape FAST (which beam_gpu.py sets) is 18% / 11% slower than NORMAL at 8x8 / 10x10, and chunk 4096 is
+   1.20x / 1.15x under FAST. Neither was tried in a beam: the beam's varying batch shapes cost 4-11 s of kernel search each
+   without FAST (CLAUDE.local.md), and a smaller chunk changes the batch shapes too.
+   Elapsed: job 016 21:05-23:45 Dec 15 (tests, head 16.3 min, checks, pilot 1 h 31 min, first full attempt 20 min, probe);
+   job 019 08:02-10:00 Dec 16 (tests, full gate 1 h 48 min, replay, write-up). About 4 h 40 min in all.
+   Untested: one head, one seed; three values of A; the width fitted at W=1000 on the pilot boards only and carried to
+   2500 as a multiple; one chunk size (a prefiltered layer wastes up to one padded chunk of 16384); the head for any other
+   net (v28_joint, now the best net, item 34, needs its own head; the gate here is against v23d); the website's beam does
+   not have the prefilter; the probe's leads (MIOpen find mode, chunk 4096) in a real beam.
+   Result: NOT ADOPTED (no "full pass"); the default search stays the plain beam. On fresh boards the prefilter at 1.45x
+   the width was shorter at every size and both widths in 0.78-0.82x the time (-0.24% / -0.26% mean of sizes, -0.28% /
+   -0.39% at 8-10), 0.007 points short of the W=1000 bar. Nothing measured at equal width changes (v27h's scores are
+   v23d's). The head is cheap to train (16 min) and fits its own net's changes well (R2 .85 at every size).
+
 34. v28: consolidation of the near-miss updates (Astra's design) (Dec 15-16 2026; job 017, run by job 018; designed by GPT-6.3
    Astra via Codex, branch `origin/codex/v28-design` (d3c7ac1), merged as afa7dac; [design](train/V28_DESIGN.md), code
    `train/v28.py`, `v28_data.py`, `v28_dev.py`, `v28_test.py`; dev boards only (DCA test split, Korf-50, report_10x10

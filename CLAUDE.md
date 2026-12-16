@@ -40,8 +40,13 @@ each), following `AGENTS.md`.
   5/16, 5/16, 5/16, 1/16 (`train/v28_dev.py`). Full gate on fresh dev boards vs v23d: -0.31% mean of sizes at W=1000 (-0.40 to
   -0.22; -0.15 / -0.16 / -0.40 / -0.37 / -0.30 / -0.49% at 5x5 ... 10x10), -0.21% at W=2500, equal time. The gain is the average:
   M alone was -0.25% vs v23d in the pilot and level with v28_joint (-0.01%); continuing M on the old recipe alone hurt (+0.12%).
-  One seed. web/ and README still run / report v23d. v27 (move head prefilter, item 33) is pending: job 016 blocked because
-  its full gate's reference (v23d, W=1000) left a 10x10 board unsolved; its pilot passed (A=1.2 at 1.45x width, -0.29%).
+  One seed. web/ and README still run / report v23d.
+- v27 (item 33, Dec 16): a move head on frozen v23d (`model.QNet`, `train/v27_head.py`; R2 .85 of the net's own child-minus-
+  parent change) as the beam's prefilter (`--prefilter A --proxy head`): score only the best ceil(A x W) children, spend the
+  saving on width. NOT ADOPTED, by 0.007 points: A=1.2 at 1.45x width vs v23d's plain beam on fresh boards -0.243% mean of
+  sizes at W=1000 (rule -0.25%; interval -0.32 to -0.16), -0.260% at W=2500, every size shorter, 0.78x / 0.82x time. Full stage
+  rule: a board either side leaves unsolved is dropped from both (v23d W=1000 left one 10x10 board). Probe: MIOPEN_FIND_MODE=
+  FAST is 11-18% slower than NORMAL on a fixed shape; untried in a beam. v28_joint would need its own head.
 - Previous best: **v23d** (item 27, Dec 14): v22f2 + 4,000 steps of the same recipe (`train/data/v23_train.sh`, local) with v22f2's own
   W=4000 violation sets `wl2_8x8/9x9/10x10@0.5`, first-round sets at 5x5-7x7 `wls_*@1`, the old wl files at 0.5. Full gate on fresh dev
   boards vs v22f2: -0.35% mean of sizes at W=1000 and at W=2500 (W=1000: -0.28 / -0.35 / -0.60 / -0.26 / -0.22 / -0.38% at 5x5 ...

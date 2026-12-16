@@ -27,8 +27,22 @@ import os
 import sys
 import time
 
-# Layer batch sizes vary; MIOpen's default (ROCm) searches kernels for every new shape, 4-11 s each.
-os.environ.setdefault("MIOPEN_FIND_MODE", "FAST")
+# Layer batch sizes vary; MIOpen's default (ROCm) searches kernels for every new shape, 4-11 s each. So: FAST (no
+# search, a rule of thumb picks the kernel) unless --tuned (or SLIDING_TUNED=1) is given: then MIOpen's own default mode
+# is left on (MIOPEN_FIND_MODE absent), it times its kernels once per shape and saves the choice, in a database of this
+# repo (train/data/miopen_tuned/, so the PC's saved choices that FAST runs read are not touched). Item 35: 1.2-1.6x
+# faster with a fixed --chunk, and slightly different float results, hence other (equally valid) solutions. Use --tuned
+# only with a fixed --chunk, and expect the first run of a board size to spend up to a minute tuning.
+TUNED = "--tuned" in sys.argv[1:] or os.environ.get("SLIDING_TUNED") == "1"
+if TUNED:
+    os.environ.pop("MIOPEN_FIND_MODE", None)
+    _db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "miopen_tuned")
+    for _var, _sub in (("MIOPEN_USER_DB_PATH", "db"), ("MIOPEN_CUSTOM_CACHE_DIR", "cache")):
+        if _var not in os.environ:
+            os.makedirs(os.path.join(_db, _sub), exist_ok=True)
+            os.environ[_var] = os.path.join(_db, _sub)
+else:
+    os.environ.setdefault("MIOPEN_FIND_MODE", "FAST")
 import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -597,6 +611,9 @@ def main():
     ap.add_argument("--cap-add", type=int, default=50)
     ap.add_argument("--retry", type=int, default=4, help="re-solve unsolved boards at W*retry (0 = off)")
     ap.add_argument("--chunk", type=int, default=16384)
+    ap.add_argument("--tuned", action="store_true",
+                    help="let MIOpen time its kernels once per shape (its default mode, own database in train/data/"
+                         "miopen_tuned) instead of FAST; read before torch is imported, see the top of this file")
     ap.add_argument("--prefilter", type=float, default=0.0,
                     help="a >= 1: the network scores only each board's best ceil(a * W) children by a cheap proxy "
                          "(see --proxy), instead of all ~2.7 * W; 0 = off")
@@ -648,6 +665,8 @@ def main():
         sched += (f", prefilter {args.prefilter:g} x W by proxy '{S.proxy}'" if args.prefilter
                   else f", prefilter check (proxy '{S.proxy}')")
     ens = f", ensemble of {len(S.nets)} ({args.agg}{f' lam={args.lam:g}' if args.agg == 'ucb' else ''})" if len(S.nets) > 1 else ""
+    if TUNED:
+        sched += f", MIOpen tuned (chunk {args.chunk})"
     print(f"{n}x{n} on {dev}{' (amp)' if S.amp else ''}{sched}{ens}: endings table {len(S.end_h):,} positions within {args.K} moves ({time.time() - t0:.1f}s)")
     ids = list(range(args.first, min(len(boards), args.first + args.count)))
     blist = {i: boards[i].tolist() for i in ids}

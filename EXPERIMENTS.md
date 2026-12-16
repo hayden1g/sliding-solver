@@ -3064,3 +3064,116 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Result: NOT ADOPTED; v23d stays the best net. v24_flip is consistently a little shorter than v23d on fresh boards (-0.18% / -0.15%,
    largest at 10x10: -0.37% / -0.38%), close to its pilot's -0.21%. That is about the size item 30 expected from a third round
    (~-0.13%), below this gate's -0.20% bar.
+
+34. v28: consolidation of the near-miss updates (Astra's design) (Dec 15-16 2026; job 017, run by job 018; designed by GPT-6.3
+   Astra via Codex, branch `origin/codex/v28-design` (d3c7ac1), merged as afa7dac; [design](train/V28_DESIGN.md), code
+   `train/v28.py`, `v28_data.py`, `v28_dev.py`, `v28_test.py`; dev boards only (DCA test split, Korf-50, report_10x10
+   untouched); one command, log `train/data/v28_run.log`, journal `train/data/v28/job.json`, nets `train/models/v28_*.pt`
+   (local). Item 33 is reserved for v27 (job 016, blocked: its full gate's reference left a board unsolved).)
+   Review (Claude (Opus) in the claude.ai chat): the branch adds only new files and merges cleanly onto main after v27
+   (e6ccafa); v28_test.py passed on that merge in the sandbox with a Linux gen_data; the four pinned checkpoint hashes (v23d,
+   v24_self, v24_flip, v25m) match the files on this PC; every input file it names exists; train.run has the hooks it calls.
+   No changes. v28_dev.py hashes its code at the start and refuses to resume if any of it changes. Here: all 19 test files
+   "all passed" (every train/test_*.py, v21_test, v24_test and v28_test with build/Release/gen_data.exe;
+   `train/data/v28_job/tests.out`).
+   Idea: M = the elementwise mean of the final weights of v24_self, v24_flip and v25m (three 4,000-step updates of v23d, items
+   30-31). Six candidates: v28_mean (M, no steps); four 4,000-step updates crossing start {v23d, M} with supervision {old
+   recipe only, old + pooled new files}: v28_plain (v23d, old), v28_pool (v23d, pooled), v28_old (M, old), v28_joint (M,
+   pooled); and v28_flip (v23d, flip files only, as item 31's v24_flip). Pooled weights per size for self / flip / standard
+   (wls2 5-7, wl3 8-10) / wide (we): 5/16, 5/16, 5/16, 1/16. Seed 280, lr 2e-4, the v24 recipe on v23d's saved arguments
+   (all 16 old files), 40 files each drawn with probability .5, same draws across updates.
+   The design's CPU probe (24 held-out records x 32 top positions per size, scores centered per record; RMS in score units):
+   | Size | Correlation of merged net with score mean | Merged RMS error | Individual siblings, pooled RMS error | v23d RMS error |
+   |---|---|---|---|---|
+   | 6x6 | .9953 | .0549 | .1797 | .3008 |
+   | 8x8 | .9913 | .0739 | .2068 | .3262 |
+   | 10x10 | .9838 | .0999 | .2367 | .3786 |
+   Updates (about 43 min each; v28_mean sha256 ea1e7d78..., v28_joint 35736382...). At step 2000 -> 4000: loss, teacher_loss,
+   layers_loss; layer_pairs held-out / train on the new files, mean over sizes per source (self, flip, standard, wide):
+   v28_plain: 2.503 -> 2.427, .2916 -> .2929, 13.10 -> 12.86; 4k: .528/.530, .640/.640, .528/.528, .516/.517.
+   v28_flip: 4.456 -> 4.290, .3097 -> .3183, 12.72 -> 12.33; 4k: .557/.559, .656/.675, .559/.559, .542/.543.
+   v28_pool: 4.588 -> 4.417, .3096 -> .3181, 12.48 -> 11.93; 4k: .581/.596, .657/.665, .583/.607, .563/.578.
+   v28_old: 2.429 -> 2.358, .2988 -> .2961, 12.34 -> 12.26; 4k: .569/.576, .653/.656, .570/.574, .550/.562.
+   v28_joint: 4.405 -> 4.281, .3153 -> .3190, 11.87 -> 11.51; 2k: .602/.618, .665/.674, .603/.627, .584/.606;
+   4k: .610/.627, .669/.679, .611/.637, .591/.613. (2k values of the others and every file: `train/data/v28_job/report.out`.)
+   Teacher grand pairs at 4k (exact4, dca 5/6/7, op2 6/7, op3 6/7, dca 8, op 8, op2 8, ensemble 10x10):
+   plain .912 .879 .898 .868 .902 .853 .887 .834 .912 .915 .910 .793; flip .910 .881 .896 .864 .898 .850 .876 .832 .904 .910
+   .903 .784; pool .909 .887 .900 .866 .899 .854 .883 .835 .910 .909 .905 .789; old .912 .882 .896 .865 .899 .850 .885 .833
+   .912 .914 .905 .791; joint .910 .884 .897 .864 .899 .849 .881 .835 .908 .907 .903 .788 (2k within .006 of these).
+   Pilot (100 fresh boards per size, prefix 70, W=1000, K=12, `--amp --blend 0 --retry 0`; 03:35-05:28). Every run 100/100
+   solved and verified by the script; independent replay (`train/data/v28_replay.py pilot`) 4,200 / 4,200 valid. Mean moves
+   (s/board):
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v23d | 103.14 (0.208) | 180.50 (0.364) | 284.98 (0.774) | 428.31 (1.359) | 611.88 (2.636) | 844.22 (4.169) |
+   | v28_mean | 103.06 (0.207) | 180.00 (0.364) | 284.24 (0.773) | 427.35 (1.356) | 610.98 (2.639) | 839.66 (4.196) |
+   | v28_plain | 103.14 (0.206) | 180.32 (0.363) | 284.54 (0.772) | 428.07 (1.363) | 611.32 (2.633) | 845.10 (4.185) |
+   | v28_flip | 103.08 (0.207) | 180.10 (0.364) | 284.28 (0.773) | 428.33 (1.360) | 611.48 (2.633) | 852.62 (4.465) |
+   | v28_pool | 103.10 (0.206) | 180.04 (0.364) | 284.32 (0.773) | 428.27 (1.361) | 610.78 (2.634) | 841.98 (4.203) |
+   | v28_old | 103.14 (0.206) | 179.90 (0.364) | 284.44 (0.774) | 428.05 (1.360) | 611.14 (2.635) | 843.34 (4.179) |
+   | v28_joint | 103.18 (0.206) | 179.70 (0.364) | 283.84 (0.772) | 427.21 (1.360) | 610.52 (2.633) | 841.56 (4.227) |
+   Printed vs v23d (5x5 / 6x6 / 7x7 / 8x8 / 9x9 / 10x10 %, short/equal/long; mean of sizes (95% paired bootstrap); 8-10 pooled;
+   time):
+   v28_mean: -0.078 (6/92/2) / -0.277 (27/64/9) / -0.260 (40/34/26) / -0.224 (46/16/38) / -0.147 (51/9/40) / -0.540 (68/2/30);
+   -0.254% (-0.344 to -0.164); -0.341% (-0.495 to -0.181); 1.003x. Meets the pilot rule.
+   v28_plain: +0.000 (4/93/3) / -0.100 (18/69/13) / -0.154 (36/34/30) / -0.056 (38/19/43) / -0.092 (52/8/40) / +0.104 (45/9/46);
+   -0.050% (-0.139 to +0.041); +0.004% (-0.156 to +0.170); 1.001x. Misses.
+   v28_flip: -0.058 (8/87/5) / -0.222 (23/67/10) / -0.246 (34/37/29) / +0.005 (42/12/46) / -0.065 (49/9/42) / +0.995 (44/7/49);
+   +0.068% (-0.179 to +0.474); +0.426% (-0.166 to +1.472); 1.031x. Misses.
+   v28_pool: -0.039 (7/88/5) / -0.255 (31/56/13) / -0.232 (40/30/30) / -0.009 (41/7/52) / -0.180 (48/9/43) / -0.265 (59/7/34);
+   -0.163% (-0.262 to -0.062); -0.179% (-0.360 to +0.013); 1.003x. Meets.
+   v28_old: +0.000 (6/88/6) / -0.332 (32/57/11) / -0.189 (33/41/26) / -0.061 (49/8/43) / -0.121 (49/5/46) / -0.104 (44/7/49);
+   -0.135% (-0.231 to -0.038); -0.100% (-0.268 to +0.067); 1.001x. Misses.
+   v28_joint: +0.039 (7/84/9) / -0.443 (40/48/12) / -0.400 (51/26/23) / -0.257 (49/13/38) / -0.222 (58/7/35) / -0.315 (59/4/37);
+   -0.266% (-0.363 to -0.167); -0.272% (-0.431 to -0.116); 1.005x. Meets. "pilot pass: v28_joint" (lowest mean of the three).
+   v28_flip's 10x10 is one runaway: board 64, 1,752 moves (2.58x MD; v23d 862); on the other 99 boards it is 50 moves shorter in total (-0.06%).
+   Report-only contrasts (same pilot boards; mean of sizes (interval); 8-10 pooled; time; per size in the log):
+   v28_mean vs v28_plain -0.205% (-0.293 to -0.114); -0.345%; 1.001x.
+   v28_flip vs v28_plain +0.118% (-0.121 to +0.516); +0.421%; 1.029x (10x10 +0.890).
+   v28_pool vs v28_plain -0.114% (-0.212 to -0.015); -0.184%; 1.002x.
+   v28_old vs v28_plain -0.085% (-0.180 to +0.008); -0.104%; 1.000x.
+   v28_joint vs v28_plain -0.217% (-0.313 to -0.115); -0.276%; 1.004x.
+   v28_pool vs v28_flip -0.229% (-0.614 to +0.010); -0.602%; 0.973x (10x10 -1.248; 5x5-9x9 +0.019 / -0.033 / +0.014 / -0.014 /
+   -0.114).
+   v28_mean vs v28_flip -0.320% (-0.703 to -0.078); -0.763%; 0.973x (10x10 -1.520).
+   v28_old vs v28_mean +0.120% (+0.028 to +0.212); +0.242% (+0.074 to +0.406); 0.998x.
+   v28_joint vs v28_mean -0.012% (-0.098 to +0.074); +0.069% (-0.083 to +0.227); 1.003x.
+   v28_joint vs v28_pool -0.103% (-0.197 to -0.009); -0.093%; 1.002x.
+   v28_joint vs v28_old -0.132% (-0.222 to -0.041); -0.172% (-0.336 to -0.007); 1.005x.
+   v28_joint vs v28_flip -0.333% (-0.716 to -0.091); -0.694% (-1.729 to -0.095); 0.976x (10x10 -1.297; 5x5-9x9 +0.097 / -0.222
+   / -0.155 / -0.261 / -0.157).
+   Full gate (120 other fresh boards per size, prefix 71; 05:29-07:59). Every run 120/120 solved and verified by the script;
+   independent replay 3,600 / 3,600 valid. Mean moves (s/board):
+   | Run | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v23d W=1000 | 101.75 (0.199) | 178.12 (0.365) | 284.50 (0.793) | 430.65 (1.413) | 608.45 (2.700) | 846.98 (4.296) |
+   | v28_joint W=1000 | 101.60 (0.200) | 177.83 (0.366) | 283.37 (0.794) | 429.07 (1.422) | 606.65 (2.695) | 842.85 (4.317) |
+   | v28_plain W=1000 | 101.67 (0.198) | 178.03 (0.365) | 284.33 (0.795) | 429.68 (1.409) | 609.37 (2.705) | 846.30 (4.303) |
+   | v23d W=2500 | 101.47 (0.356) | 177.05 (0.742) | 282.78 (1.755) | 426.68 (3.221) | 603.75 (6.328) | 839.38 (10.167) |
+   | v28_joint W=2500 | 101.35 (0.356) | 176.73 (0.741) | 281.77 (1.754) | 426.33 (3.222) | 602.55 (6.320) | 836.92 (10.258) |
+   Printed (v28_joint vs v23d):
+   W=1000: -0.147 (10/109/1) / -0.159 (32/65/23) / -0.398 (59/36/25) / -0.368 (70/10/40) / -0.296 (66/10/44) / -0.488 (67/10/43);
+   "5-10 mean of sizes -0.309% (95% paired bootstrap -0.400 to -0.220%); 8-10 pooled -0.399% (-0.555 to -0.242%); time 1.003x".
+   W=2500: -0.115 (12/103/5) / -0.179 (31/75/14) / -0.360 (49/45/26) / -0.082 (54/21/45) / -0.199 (67/10/43) / -0.294 (69/11/40);
+   "5-10 mean of sizes -0.205% (95% paired bootstrap -0.280 to -0.131%); 8-10 pooled -0.215% (-0.341 to -0.090%); time 1.004x".
+   "v28_joint: meets the full rule". Report only: v28_joint vs v28_plain W=1000 -0.066 / -0.112 / -0.340 / -0.144 / -0.446 /
+   -0.408; -0.252% (-0.340 to -0.164); 8-10 -0.360% (-0.518 to -0.202); 1.002x. v28_plain vs v23d W=1000 -0.082 / -0.047 /
+   -0.059 / -0.224 / +0.151 / -0.081; -0.057% (-0.133 to +0.018); 8-10 -0.039% (-0.177 to +0.108); 1.001x. "full pass: v28_joint".
+   Elapsed: merge and tests 23:51-23:58; run 23:57-07:59 (8 h 02 min: five updates 3 h 38 min, pilot 1 h 53 min, full 2 h 31
+   min); total about 8 h 15 min with the replay and write-up. No interruption, no resume.
+   Answers. (1) Averaging alone helped: v28_mean vs v23d -0.254% (-0.344 to -0.164), vs the matched plain update -0.205%
+   (-0.293 to -0.114). Its siblings' own pilots were -0.20 / -0.21% (v24_self / v24_flip, item 31) and -0.13% (v25m, item 30),
+   on other boards. (2) Continuing from the average did not help: with the old recipe it hurt (v28_old vs v28_mean +0.120%,
+   +0.028 to +0.212); with the pooled files it was level (v28_joint vs v28_mean -0.012%, -0.098 to +0.074). So most or all of
+   v28_joint's gain is the average itself; v28_mean was not run at the full gate. (3) Pooling vs one more flip round:
+   v28_pool vs v28_flip -0.229% (-0.614 to +0.010) and v28_joint vs v28_flip -0.333% (-0.716 to -0.091), but both are driven
+   by v28_flip's one 10x10 runaway; at 5x5-9x9 pool vs flip is level (mean -0.026) and joint vs flip -0.140. Pooling vs plain
+   was -0.114% (-0.212 to -0.015). This seed's flip update (seed 280) did far worse than item 31's v24_flip (seed 240) on
+   these boards: one seed per arm.
+   Untested: one seed per update; one choice of pooled weights; the mean at the full gate; whether averaging more siblings
+   (or v28_joint with others) gains again; the v27 move head for v28_joint (a new net needs its own head before it can use
+   the prefilter); DCA-split and report numbers.
+   Result: ADOPTED. v28_joint is the best net (full pass on fresh boards vs v23d: -0.31% mean of sizes at W=1000, interval
+   -0.40 to -0.22, -0.21% at W=2500, every size shorter at both widths, equal time). Caveat: six candidates went into the
+   pilot, so the pilot's -0.27% is optimistic; the full stage tests the one locked winner on fresh boards. web/ and README
+   unchanged (a later job).

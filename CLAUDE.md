@@ -34,8 +34,15 @@ each), following `AGENTS.md`.
   Smoke test and throughput benchmark: `python train/gpu_check.py`.
 
 
-## Current state (Dec 15 2026)
-- Best net: **v23d** (item 27, Dec 14): v22f2 + 4,000 steps of the same recipe (`train/data/v23_train.sh`, local) with v22f2's own
+## Current state (Dec 16 2026)
+- Best net: **v28_joint** (item 34, Dec 16; Astra's design): the elementwise mean M of v24_self, v24_flip and v25m (three
+  4,000-step updates of v23d), then 4,000 steps (seed 280) of v23d's recipe plus self / flip / standard / wide round-3 files at
+  5/16, 5/16, 5/16, 1/16 (`train/v28_dev.py`). Full gate on fresh dev boards vs v23d: -0.31% mean of sizes at W=1000 (-0.40 to
+  -0.22; -0.15 / -0.16 / -0.40 / -0.37 / -0.30 / -0.49% at 5x5 ... 10x10), -0.21% at W=2500, equal time. The gain is the average:
+  M alone was -0.25% vs v23d in the pilot and level with v28_joint (-0.01%); continuing M on the old recipe alone hurt (+0.12%).
+  One seed. web/ and README still run / report v23d. v27 (move head prefilter, item 33) is pending: job 016 blocked because
+  its full gate's reference (v23d, W=1000) left a 10x10 board unsolved; its pilot passed (A=1.2 at 1.45x width, -0.29%).
+- Previous best: **v23d** (item 27, Dec 14): v22f2 + 4,000 steps of the same recipe (`train/data/v23_train.sh`, local) with v22f2's own
   W=4000 violation sets `wl2_8x8/9x9/10x10@0.5`, first-round sets at 5x5-7x7 `wls_*@1`, the old wl files at 0.5. Full gate on fresh dev
   boards vs v22f2: -0.35% mean of sizes at W=1000 and at W=2500 (W=1000: -0.28 / -0.35 / -0.60 / -0.26 / -0.22 / -0.38% at 5x5 ...
   10x10), 0.99x time; matched control (more of the same) level. Small sets helped 6x6/7x7, own-beam sets helped 8-10. One seed.
@@ -50,7 +57,7 @@ each), following `AGENTS.md`.
   v24_self / v24_flip were -0.20% / -0.21% vs v23d (intervals below zero) but could not advance by design.
 - v26 (item 32, Dec 15): full gate for v24_flip (chosen from item 31's report-only pilot lines), NOT ADOPTED. Fresh boards vs
   v23d: -0.175% mean of sizes at W=1000 (interval -0.27 to -0.09; rule -0.20%), -0.154% at W=2500, every size shorter, 1.00x time.
-- Previous best: **v22f2** (item 23, Dec 13-14): v16s + 4,000 steps of its own recipe (`train/v22_ft.py --init v16s.pt --steps 4000
+- Before that: **v22f2** (item 23, Dec 13-14): v16s + 4,000 steps of its own recipe (`train/v22_ft.py --init v16s.pt --steps 4000
   --lr 2e-4`) with the wide-beam violation sets `wl_8x8/9x9/10x10.npz@1` added (positions v16s's W=4000 beam ranks below 1000 yet
   keeps alive 32+ layers). Passed the predeclared full gate on fresh dev boards: vs v16s -0.96% pooled at 8-10, W=1000 (-0.55 / -0.56 /
   -1.45% at 8x8 / 9x9 / 10x10; 7x7 -0.48%, 5x5/6x6 flat), -0.82% at W=2500, equal time; a matched control update (wl weight 0) is level

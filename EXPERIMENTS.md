@@ -3568,3 +3568,40 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
 
    Elapsed (job 022): 15:36-20:40 Dec 16, about 5 h. That is tests and commit to 15:42, head 17 min, checks and timing to 16:26,
    pilot 1 h 59 min, full stage 2 h 07 min.
+
+39. Scrambles with the fast search (report only) (Dec 16 2026; job 023; approved by Hayden in the claude.ai chat; no gate,
+   nothing chosen from these boards, no benchmark or test board read; code at 4828e15). Hayden's scrambles
+   (`train/data/scrambles_10x10.txt`, 5 boards; `train/data/scramble_9x9.txt`, 1 board) with item 38's adopted search at very
+   wide beams.
+   Command: `beam_gpu.py BOARDS OUT --model train/models/v28h.pt --amp --blend 0 --K 12 --retry 0 --batch 1 --device cuda --W W
+   --prefilter 1.2 --proxy head --tuned --chunk 4096`. There is no wrapper and no MIOPEN_* variable; `--tuned` uses
+   `train/data/miopen_tuned/`, as in job 022.
+   Runner `train/data/scr023/partA.sh` (item 35's partB.sh, with a 3 h limit), report `reportA.py`, outputs `results/` (local).
+   Every header says "MIOpen tuned (chunk 4096)". Every board was solved; no out-of-memory up to W=256000 (16 GB), and no run was
+   skipped. Runs 21:24-22:47 (1 h 23 min).
+   Every solution in every `results/scrambles_10x10*.csv` and `results/scramble_9x9*.csv` was replayed (summarize.replay, and
+   separately `gen_data path`): all valid.
+   Moves (seconds per board); "fast" = this search, the others are items 35 and earlier:
+   | Run | #0 (MD 650) | #1 (MD 619) | #2 (MD 662) | #3 (MD 616) | #4 (MD 672) | 10x10 sum | 9x9 (MD 366) |
+   |---|---|---|---|---|---|---|---|
+   | fast W=32000 | 814 (75) | 793 (66) | 842 (70) | 802 (67) | 830 (69) | 4,081 | |
+   | fast W=64000 | 802 (129) | 781 (119) | 842 (129) | 782 (118) | 828 (125) | 4,035 | 480 (72) |
+   | fast W=128000 | 796 (244) | 775 (228) | 832 (246) | 790 (235) | 824 (245) | 4,017 | 480 (130) |
+   | fast W=256000 | 800 (472) | 777 (452) | 830 (483) | 788 (459) | 822 (479) | 4,017 | 480 (247) |
+   | v28_joint plain W=32000 (item 35) | 814 (93) | 785 (84) | 842 (90) | 792 (85) | 830 (88) | 4,063 | |
+   | v28_joint plain W=64000 (item 35) | 812 (172) | 785 (163) | 842 (174) | 784 (162) | 828 (170) | 4,051 | 482 (84) |
+   | v23d plain W=64000 (item 35) | 820 (172) | 787 (163) | 832 (172) | 782 (159) | 824 (169) | 4,045 | 476 (98) |
+   Best per board over every run so far:
+   - 10x10: 796 (fast W=128000) / 775 (fast W=128000) / 830 (fast W=256000) / 782 (v23d W=64000) / 822 (fast W=256000) = 4,005,
+     against 4,025 before this job (`results/scrambles_10x10_best.txt`).
+   - 9x9: 476 (v23d W=64000; v28_joint W=16000 also 476), unchanged (`results/scramble_9x9_best.txt`).
+   Reading:
+   - At 10x10 the fast search's time per board roughly doubles with each doubling of width (69 / 124 / 240 / 469 s).
+   - At W=64000 it is shorter than v28_joint's plain beam at W=64000 (4,035 vs 4,051) in 0.73x the time.
+   - At W=32000 it is longer than the plain beam (4,081 vs 4,063, 0.79x the time). Five boards are far too few to read 18 moves.
+   - Width still pays up to 128000 (-18, -0.45%). It stops at 256000: the same sum (4,017), with boards +4 / +2 / -2 / -2 / -2.
+   - The 9x9 board is 480 at every width from 64000 to 256000. Its best (476) still comes from plain beams.
+   - Past about 128000 at 10x10, another doubling buys nothing on these boards. Different searches still find different bests
+     (the 10x10 best mixes three runs), so pooling runs gives more than width alone.
+   README: a note on the faster search (item 38) and the new scramble bests. web/ unchanged. Elapsed (job 023): 21:23-22:55,
+   about 1 h 30 min.

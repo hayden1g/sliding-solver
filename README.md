@@ -52,8 +52,14 @@ references', is replayed before it is counted. moves/MD = solution length divide
   Full numbers: `EXPERIMENTS.md` items 7 (v10), 15 (v15a), 26 (v22f2), 29 (v23d) and 37 (v28_joint). These boards were run
   once per network; v28_joint was chosen on dev boards only (item 34), before these runs.
 * The browser solver (`web/`) now runs v28_joint (item 36).
-* Our own scrambles (not used for any choice): best so far 476 moves on the 9x9 scramble, and 4,025 summed over the
-  five 10x10 scrambles, best per board over every run (item 35: widths up to 64000).
+* Faster search (item 38): on this PC (RX 9070 XT) the default search is now v28_joint's scores with a small move head
+  that picks which children the network scores (prefilter 1.2), plus tuned GPU kernels. On 120 new dev boards per size it
+  gives 0.38% shorter solutions than the plain beam at W=1000 in 0.91x the time (0.36% shorter at W=2500, 0.95x). Time is
+  summed over sizes: 5x5-8x8 are slower, 9x9-10x10 faster. Tuned kernels are per machine, so its solutions are reproducible
+  on this PC only. The report-only numbers above are the plain beam's.
+* Our own scrambles (not used for any choice): best so far 476 moves on the 9x9 scramble (v23d, width 64000) and 4,005
+  summed over the five 10x10 scrambles: best per board over every run, 796 / 775 / 830 / 782 / 822 (fast search at width
+  128000 / 128000 / 256000; v23d at 64000; fast search at 256000). Items 35 and 39.
 
 ## Current results (dev boards)
 

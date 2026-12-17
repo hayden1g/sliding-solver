@@ -3464,3 +3464,107 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Daanbe's W=4000 at 0.40x (the first time ours beats it at equal time there). One seed. These boards are used once per network;
    nothing is tuned or selected on them. README results now v28_joint; Hayden's best scrambles (item 35) added there.
    Elapsed (job 021, parts A and C): 13:21-15:45, about 2 h 25 min (part C searches 2 h 08 min, page runs 2 min).
+
+38. v29: the fast search at equal time (tuned kernels, chunk 4096, move-head prefilter on v28_joint) (Dec 16 2026; job 022;
+   designed by Claude (Fable 5.2) in the claude.ai chat, approved by Hayden there; code 49b2889: `beam_gpu.py --tuned`,
+   `train/v29_dev.py` (the gate; its docstring is the rule, fixed before any run), `train/test_v29.py`; files `train/data/v29/`,
+   `train/data/v29_job/` (local); dev boards only). Nothing about the heuristic changes. Three ways to make a layer cheaper are
+   stacked, and the saved time goes into a wider beam:
+   - MIOpen's own find mode (it times kernels once per shape and saves the choice in `train/data/miopen_tuned/`), with a fixed
+     `--chunk 4096` (item 35: 0.67x / 0.62x the time of the plain search at 8x8 / 10x10);
+   - item 33's move head as the beam's prefilter (`--prefilter A --proxy head`), now trained on frozen v28_joint.
+
+   The search is judged at EQUAL SEARCH TIME against the search as run today (v28_joint plain, MIOPEN_FIND_MODE=FAST, chunk 16384).
+   Width fitting goes both ways, in the pilot and again in the full stage.
+
+   Head v28h (`train/v27_head.py`; item 33's command and layer files with v28_joint in place of v23d; 30,000 steps, batch 2048,
+   15:42:51-15:59:31). It ends with "every weight of train/models/v28_joint.pt unchanged, scores equal". sha256 beffd2fd434d478f...
+   (v28_joint 357363826d617c42...). R2 / rmse of the net's own child-minus-parent change on held-out positions, 5x5 ... 10x10:
+   | step (s) | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 | mean R2 |
+   |---|---|---|---|---|---|---|---|
+   | 0 (2.7) | -.027 / .998 | -.026 / .950 | -.024 / .932 | -.025 / .913 | -.020 / .895 | -.020 / .892 | -.024 |
+   | 10000 (330.6) | .848 / .384 | .841 / .374 | .835 / .374 | .833 / .368 | .832 / .363 | .826 / .369 | .836 |
+   | 20000 (658.1) | .860 / .369 | .852 / .361 | .846 / .361 | .846 / .354 | .845 / .350 | .838 / .355 | .848 |
+   | 30000 (985.2) | .863 / .364 | .855 / .357 | .850 / .357 | .849 / .350 | .848 / .345 | .842 / .351 | .851 |
+   by_sign_rmse at the end: .676 / .659 / .653 / .639 / .621 / .616 (v27h on v23d: R2 mean .85, item 33).
+
+   Checks (step 2; 20 boards per size that no stage uses, W=1000).
+   (a) Plain beam at 8x8: v28h equals v28_joint on 20/20 boards (425.60).
+   (b) Recall: the share of each layer's kept positions that the head ranks within A x W, at A = 1 / 1.25 / 1.5 / 2:
+   5x5 87.01 / 95.60 / 98.88 / 99.97%; 6x6 86.16 / 95.05 / 98.67 / 99.95; 7x7 85.69 / 94.76 / 98.52 / 99.93;
+   8x8 84.98 / 94.20 / 98.27 / 99.91; 9x9 84.55 / 93.86 / 98.07 / 99.88; 10x10 84.07 / 93.50 / 97.88 / 99.85.
+   Timing: seconds summed over the 20 boards, W=1000.
+   - tuned = plain v28_joint with `--tuned --chunk 4096`; run 1 fills the database.
+   - both = v28h with A=1.2, `--tuned --chunk 4096`.
+   | Size | FAST plain (mean moves) | tuned 1 | tuned 2 (moves) | tuned 2 / FAST | both 1 | both 2 (moves) | both 2 / FAST |
+   |---|---|---|---|---|---|---|---|
+   | 5x5 | 10.6 (102.65) | 25.4 | 10.0 (102.65) | 0.947x | 10.6 | 10.7 (102.65) | 1.006x |
+   | 6x6 | 15.0 (179.75) | 27.5 | 12.6 (179.65) | 0.839x | 13.8 | 13.8 (179.75) | 0.917x |
+   | 7x7 | 25.4 (288.70) | 32.9 | 18.0 (288.60) | 0.710x | 19.1 | 19.1 (288.00) | 0.752x |
+   | 8x8 | 38.8 (425.60) | 41.2 | 26.3 (425.60) | 0.679x | 26.0 | 26.0 (427.10) | 0.671x |
+   | 9x9 | 69.6 (609.55) | 56.6 | 41.5 (609.95) | 0.596x | 37.4 | 37.4 (610.05) | 0.537x |
+   | 10x10 | 104.0 (837.80) | 79.8 | 65.0 (836.40) | 0.625x | 53.4 | 53.4 (838.20) | 0.514x |
+   Run 2 equals run 1 on 20/20 boards at every size, for both settings. A third tuned run took 26.3 s at 8x8 (+0.2%) and 64.9 s at
+   10x10 (-0.1%), with equal solutions. Tuned kernels give different solutions from FAST's, about equally long.
+   Every tuned log header says "MIOpen tuned (chunk 4096)". Replay: 780 valid, 0 not.
+
+   Pilot (100 dev boards per size, seed prefix 75; 16:26-18:25). Reference: v28_joint W=1000 FAST/16384. Rule: width fitted by
+   time alone, toward 0.92-0.97x; pass = mean of sizes <= -0.20% with no size above +0.50%; the lowest mean wins.
+   Per-size % change: shorter/equal/longer boards in brackets for the fitted widths. Time: seconds summed over sizes. All three
+   arms use `--tuned --chunk 4096`.
+   | Arm | W | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 | mean of sizes (95% paired bootstrap) | 8-10 pooled | time |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | fast (plain v28_joint) | 1000 | | | | | | | -0.003% | | 0.675x |
+   | fast | 1400 | -0.117 (6/94/0) | -0.236 (18/81/1) | -0.237 (24/69/7) | -0.291 (39/46/15) | -0.210 (45/20/35) | -0.344 (55/9/36) | -0.239% (-0.311 to -0.169) | -0.288% (-0.432 to -0.149) | 0.927x |
+   | fast_a1 (v28h, A=1) | 1000 | +0.078 | +0.157 | +0.188 | +0.174 | +0.308 | +0.237 | +0.190% (+0.094 to +0.284) | +0.246% | 0.500x |
+   | fast_a1 | 1900 | | | | | | | | | 0.864x |
+   | fast_a1 | 2050 | -0.194 (10/90/0) | -0.337 (25/73/2) | -0.328 (41/40/19) | -0.390 (51/25/24) | -0.446 (58/10/32) | -0.415 (56/9/35) | -0.352% (-0.445 to -0.259) | -0.419% (-0.592 to -0.243) | 0.928x |
+   | fast_a1.2 (v28h, A=1.2) | 1000 | +0.019 | +0.034 | +0.091 | +0.089 | +0.026 | +0.033 | +0.049% (-0.036 to +0.137) | +0.044% | 0.581x |
+   | fast_a1.2 | 1650 | | | | | | | | | 0.893x |
+   | fast_a1.2 | 1750 | -0.175 (9/91/0) | -0.404 (32/64/4) | -0.328 (39/45/16) | -0.385 (52/23/25) | -0.429 (56/8/36) | -0.512 (61/5/34) | -0.372% (-0.462 to -0.287) | -0.456% (-0.622 to -0.295) | 0.941x |
+   Pilot results:
+   - All three arms meet the pilot rule. "pilot pass: fast_a1.2".
+   - No board was left unsolved, so none was dropped. Replay: 5,400 solutions valid, 0 bad.
+   - Equal width costs little: the head's prefilter at A=1.2 is +0.05% (interval spans zero) in 0.58x the time; tuned kernels alone
+     are level (-0.003%) in 0.68x.
+   - At equal time the prefilter arms beat the plain fast search by about 0.11-0.13 points.
+
+   Full stage (120 other dev boards per size, seed prefix 76; 18:25-20:32). The reference ran at 1000 and 2500. The winner ran at
+   its pilot multiple, with one more width only if time came out above 1.00x or below 0.90x; no extra width was needed. Pass rule:
+   - W=1000 mean <= -0.25% with the interval below zero;
+   - W=2500 mean <= -0.10%;
+   - no size above +0.50%.
+   | Width (vs reference) | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 | mean of sizes (95% paired bootstrap) | 8-10 pooled | time |
+   |---|---|---|---|---|---|---|---|---|---|
+   | 1750 vs 1000 | -0.259 (18/100/2) | -0.316 (34/81/5) | -0.315 (52/49/19) | -0.477 (62/31/27) | -0.569 (75/15/30) | -0.334 (66/5/49) | -0.378% (-0.450 to -0.305) | -0.442% (-0.574 to -0.314) | 0.905x |
+   | 4400 vs 2500 | -0.081 (5/115/0) | -0.308 (31/88/1) | -0.369 (46/65/9) | -0.429 (62/39/19) | -0.472 (73/19/28) | -0.479 (71/5/44) | -0.357% (-0.419 to -0.295) | -0.465% (-0.585 to -0.343) | 0.946x |
+   Full-stage results:
+   - "fast_a1.2: meets the full rule"; "full pass: fast_a1.2 (v28h, prefilter 1.2, --tuned --chunk 4096; widths 1750 for 1000,
+     4400 for 2500)".
+   - Every size is shorter at both widths. Every board was solved (120/120 in all 24 runs), so none was dropped. Replay: 2,880
+     solutions valid, 0 bad.
+   - Mean moves, reference -> v29:
+     - W=1000: 103.06 -> 102.79, 179.17 -> 178.60, 286.11 -> 285.21, 422.64 -> 420.62, 608.92 -> 605.46, 844.41 -> 841.59.
+     - W=2500: 102.66 -> 102.58, 178.30 -> 177.75, 284.26 -> 283.21, 419.39 -> 417.59, 604.09 -> 601.24, 838.54 -> 834.52.
+   Equal time holds only in the sum over sizes. The gate's time is seconds summed over the six sizes, which 9x9 and 10x10 dominate.
+   Per size, v29 / reference seconds per board:
+   - W=1000: 1.58 / 1.48 / 1.21 / 1.08 / 0.80 / 0.79x (5x5 ... 10x10);
+   - W=2500: 1.79 / 1.60 / 1.22 / 1.09 / 0.87 / 0.83x.
+   So at 5x5-8x8 part of the gain is extra time. At 9x9 and 10x10 it is shorter in less time. A width fitted per size would be
+   narrower at small sizes and wider at 9x9 and 10x10; it was not tried.
+
+   Verdict: ADOPT (the predeclared full rule passed). From now on the default search on this PC is:
+   - v28_joint scored as before, with v28h's prefilter at A=1.2
+     (`beam_gpu.py --model train/models/v28h.pt --amp --blend 0 --K 12 --prefilter 1.2 --proxy head --tuned --chunk 4096`);
+   - at W=1750 in place of 1000 (1.75x) and W=4400 in place of 2500 (1.76x).
+   v28_joint's scores are unchanged. Future gates use this as their reference only when a later job says so.
+
+   Untested:
+   - one head, one seed; two values of A (1, 1.2); one chunk size (4096);
+   - widths fitted only at 1000 and 2500, by total time over sizes, not per size;
+   - tuned kernels are per machine: another PC or driver picks other kernels, so solutions are reproducible on this PC only (with
+     `train/data/miopen_tuned/`);
+   - the website (`web/`) has neither change, and the README's report-only numbers are still plain v28_joint (item 37).
+
+   Elapsed (job 022): 15:36-20:40 Dec 16, about 5 h. That is tests and commit to 15:42, head 17 min, checks and timing to 16:26,
+   pilot 1 h 59 min, full stage 2 h 07 min.

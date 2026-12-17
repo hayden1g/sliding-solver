@@ -41,6 +41,16 @@ each), following `AGENTS.md`.
   -0.22; -0.15 / -0.16 / -0.40 / -0.37 / -0.30 / -0.49% at 5x5 ... 10x10), -0.21% at W=2500, equal time. The gain is the average:
   M alone was -0.25% vs v23d in the pilot and level with v28_joint (-0.01%); continuing M on the old recipe alone hurt (+0.12%).
   One seed. web/ runs v28_joint since Dec 16 (item 36); README report-only numbers are v28_joint (item 37).
+- Default search on this PC: **v29** (item 38, Dec 16), ADOPTED. It is v28_joint plus its move head v28h (`train/models/v28h.pt`,
+  local) as prefilter at A=1.2, with tuned MIOpen kernels and chunk 4096:
+  `beam_gpu.py --model train/models/v28h.pt --amp --blend 0 --K 12 --prefilter 1.2 --proxy head --tuned --chunk 4096`.
+  It runs at W=1750 in place of 1000 and W=4400 in place of 2500.
+  - Full gate on fresh dev boards vs v28_joint plain (FAST, chunk 16384): -0.378% mean of sizes at W=1000 (-0.45 to -0.31), 0.905x
+    time; -0.357% at W=2500, 0.946x. Every size shorter.
+  - Equal time holds only in the sum over sizes: 5x5-8x8 take 1.1-1.8x the time, 9x9/10x10 0.8-0.87x.
+  - Tuned kernels (`train/data/miopen_tuned/`) are per machine, so solutions are reproducible on this PC only. web/ and README
+    are unchanged.
+  - Future gates use v29 as their reference only when a job says so.
 - v27 (item 33, Dec 16): a move head on frozen v23d (`model.QNet`, `train/v27_head.py`; R2 .85 of the net's own child-minus-
   parent change) as the beam's prefilter (`--prefilter A --proxy head`): score only the best ceil(A x W) children, spend the
   saving on width. NOT ADOPTED, by 0.007 points: A=1.2 at 1.45x width vs v23d's plain beam on fresh boards -0.243% mean of

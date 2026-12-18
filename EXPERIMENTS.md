@@ -3828,6 +3828,6 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    - The confirm time ratios at 5x5/6x6 (0.89-0.95x) are lower than the fit's (0.94-0.97x): small-size times are short and
      noisy.
    - One fit and one confirm. The kernels are tuned for this machine, so the widths are for this PC only. web/ is unchanged.
-   Elapsed: job 027 03:50-07:45 (merge and tests about 20 min; fit 04:10-05:24; confirm 05:24-07:35). Test note: step 0's
+   Elapsed: job 027 03:50-07:37, 3 h 47 min (merge and tests about 20 min; fit 04:10-05:24; confirm 05:24-07:35). Test note: step 0's
    `train/v24_test.py` failed on its timeout assertion in about half of the runs (item 40's clock flake); every other test
    passed.

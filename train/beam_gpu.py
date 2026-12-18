@@ -191,8 +191,10 @@ class Searcher:
         self.prefilter_check = False  # score every child as usual, and count how many of each layer's kept W the
         self.pf_stats = {}            # prefilter would have passed at a = PF_ALPHAS: {a: [passed, kept]}
         self.n_scored = 0             # positions scored by the network in solve_batch (all calls)
+        self.timer = None             # prof_fast.py: called with a part's name where that part of a layer ends
         self.amp, self.blend, self.chunk = amp and device == "cuda", blend, chunk
         g = torch.Generator().manual_seed(seed + n)
+        self._step_t = {}
         self.Z = torch.randint(-2**62, 2**62, (self.N, self.N), generator=g, dtype=torch.int64).to(device)
         idx = torch.arange(self.N, device=device)
         self.r, self.c = idx // n, idx % n
@@ -208,14 +210,14 @@ class Searcher:
         """All legal children except undoing the previous move. Returns child tensors and (parent, move)."""
         n = self.n
         zr, zc = z // n, z % n
-        par, mv, nz = [], [], []
-        for k in range(4):
-            rr, cc = zr + DR[k], zc + DC[k]
-            to = rr * n + cc
-            ok = (rr >= 0) & (rr < n) & (cc >= 0) & (cc < n) & (to != prev)
-            i = ok.nonzero(as_tuple=True)[0]
-            par.append(i); mv.append(torch.full_like(i, k)); nz.append(to[i])
-        par, mv, nz = torch.cat(par), torch.cat(mv), torch.cat(nz)
+        # all four moves at once: rows of the (4, N) mask are the moves, so its nonzero entries come move by move and,
+        # within a move, by parent -- the order of one nonzero per move, concatenated (item 40: one sync, not four)
+        dr, dc = self._steps(z)
+        rr, cc = zr[None, :] + dr[:, None], zc[None, :] + dc[:, None]
+        to = rr * n + cc
+        ok = (rr >= 0) & (rr < n) & (cc >= 0) & (cc < n) & (to != prev[None, :])
+        mv, par = ok.nonzero(as_tuple=True)
+        nz = to[mv, par]
         ch = cells[par].clone()
         z0 = z[par]
         rows = torch.arange(len(par), device=self.dev)
@@ -224,6 +226,14 @@ class Searcher:
         ch[rows, nz] = 0
         hh = h[par] + self.Z[z0, t] - self.Z[nz, t] + self.Z[nz, 0] - self.Z[z0, 0]
         return ch, nz, z0, hh, par, mv
+
+    def _steps(self, z):
+        """DR and DC as tensors on z's device with z's dtype (cached)."""
+        key = (z.dtype, str(z.device))
+        if key not in self._step_t:
+            self._step_t[key] = (torch.tensor(DR, dtype=z.dtype, device=z.device),
+                                 torch.tensor(DC, dtype=z.dtype, device=z.device))
+        return self._step_t[key]
 
     def sumsq(self, cells):
         t = cells.long()
@@ -275,16 +285,26 @@ class Searcher:
         ss = torch.zeros_like(sums).index_add_(1, g, dev * dev)
         return (sums / cnt)[:, g], (ss / (cnt - 1).clamp(min=1)).sqrt()[:, g]
 
-    def score_q(self, cells):
-        """The single network's score of each position and its move head's four outputs (proxy "head")."""
+    def score_q(self, cells, z=None):
+        """The single network's score of each position and its move head's four outputs (proxy "head"). z: the blank's
+        cell of each position, if known; a network that takes it (model.QNet.takes_blank) then need not find it with
+        .nonzero(), which made the CPU wait for the GPU once per chunk (item 40). The padding rows are goal boards,
+        whose blank is the last cell."""
         m, C = len(cells), self.chunk
         pad = (-m) % C
         if pad:
             cells = torch.cat([cells, self.goal[None].expand(pad, -1)])
+        if not getattr(self.net, "takes_blank", False):
+            z = None
+        if z is not None and pad:
+            z = torch.cat([z.long(), torch.full((pad,), self.N - 1, dtype=torch.long, device=z.device)])
         ss, qs = [], []
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
             for i in range(0, len(cells), C):
-                a, b = self.net.forward_q(cells[i:i + C], self.n)
+                if z is None:
+                    a, b = self.net.forward_q(cells[i:i + C], self.n)
+                else:
+                    a, b = self.net.forward_q(cells[i:i + C], self.n, z[i:i + C].long())
                 ss.append(a.float()); qs.append(b.float())
         return torch.cat(ss)[:m], torch.cat(qs)[:m]
 
@@ -300,9 +320,10 @@ class Searcher:
 
     @staticmethod
     def _rank(key, hh, cb, B):
-        """Rank of every position within its board by (key, hash): 0 = lowest key."""
-        o0 = torch.argsort(hh, stable=True)
-        o1 = o0[torch.argsort(key[o0], stable=True)]
+        """Rank of every position within its board by (key, hash): 0 = lowest key. The positions must come ordered by
+        (board, hash), as solve_batch's dedup leaves them: two stable sorts (key, then board) then give
+        (board, key, hash) without sorting the hashes again (item 40; hh is kept for the callers' signature)."""
+        o1 = torch.argsort(key, stable=True)
         o = o1[torch.argsort(cb[o1], stable=True)]
         bs = cb[o]
         counts = torch.bincount(bs, minlength=B)
@@ -354,6 +375,8 @@ class Searcher:
         """True where the exact (board, hash) pair occurs in the recent layers. Candidates are found by a
         combined 64-bit key, then confirmed on both board id and hash, so a key collision between two
         different pairs can never suppress a state (at worst a rare revisit is not caught)."""
+        if not recent:
+            return torch.zeros_like(h, dtype=torch.bool)
         rb = torch.cat([x[0] for x in recent])
         rh = torch.cat([x[1] for x in recent])
         rk = rh + rb * kmul
@@ -437,13 +460,15 @@ class Searcher:
                 raise ValueError("proxy 'head' needs a network with a move head (model.QNet)")
         if by_parent:
             # scores of the stored layer's positions (and, for "head", their move heads' outputs)
-            pv, qv = self.score_q(cells) if by_head else (self.score(cells, bid), None)
+            pv, qv = self.score_q(cells, z) if by_head else (self.score(cells, bid), None)
             self.n_scored += B
             # per-board running sums of (child score - parent score) by sign of dMD: n+, sum+, n-, sum-
             fit = torch.zeros(B, 4, dtype=torch.float64, device=dev)
             cscale = torch.ones(B, device=dev)
+        tm = self.timer or (lambda name: None)
         g = 0
         while True:
+            tm("loop")
             lim = torch.minimum(torch.tensor(best_len, device=dev) - 1, caps_t)
             act = g < lim                                # boards still searching at this depth
             idx = act[bid].nonzero(as_tuple=True)[0]     # states of active boards (indices into stored layer)
@@ -451,6 +476,7 @@ class Searcher:
                 break
             ch, nz, z0, hh, par, mv = self.expand(cells[idx], z[idx], prev[idx], h[idx])
             cb = bid[idx][par]
+            tm("expand")
             if by_parent:
                 # the moved tile now sits in the parent's blank cell z0; it came from nz
                 t = ch[torch.arange(len(par), device=dev), z0].long()
@@ -458,6 +484,7 @@ class Searcher:
                 dmd = ((gr - z0 // self.n).abs() + (gc - z0 % self.n).abs()
                        - (gr - nz // self.n).abs() - (gc - nz % self.n).abs())
                 px = pv[idx[par]] + (dmd + qv[idx[par], mv] if by_head else cscale[cb] * dmd)
+                tm("proxy")
             # dedup on the exact (board, hash) pair, grouped by board then hash; stable sorts keep the
             # first-generated duplicate, and nothing depends on a board's position in the batch
             o = torch.argsort(hh, stable=True)
@@ -468,18 +495,26 @@ class Searcher:
             if self.keep_links:  # every generated child (duplicates included): its group and its parent
                 lk_grp = torch.cumsum(keep, 0) - 1
                 lk_par = idx[par[order]]
-            if by_parent:  # one proxy per state: the lowest among the duplicates
+            tm("dedup")
+            ko = order[keep]
+            if by_parent:  # one proxy per state: the lowest among the duplicates (one group per kept child)
                 grp = torch.cumsum(keep, 0) - 1
-                pmin = torch.full((int(grp[-1]) + 1,), float("inf"), dtype=px.dtype, device=dev)
+                pmin = torch.full((len(ko),), float("inf"), dtype=px.dtype, device=dev)
                 pmin.scatter_reduce_(0, grp, px[order], reduce="amin")
-            order = order[keep]
-            fresh = ~self._seen_before(cb[order], hh[order], recent, kmul)
-            order = order[fresh]
+            order = ko
+            tm("lowest proxy")
+            # a move changes the colour of the blank's cell, so a child can only repeat a layer an even number of
+            # moves back: every second stored layer, starting with its grandparents' (item 40; same result, half the keys)
+            fresh = ~self._seen_before(cb[order], hh[order], recent[-2::-2], kmul)
+            fi = fresh.nonzero(as_tuple=True)[0]   # one sync for order and pmin below (item 40)
+            order = order[fi]
+            tm("seen")
             if len(order) == 0:
                 break
             ch, nz, z0, hh, par, mv, cb = ch[order], nz[order], z0[order], hh[order], par[order], mv[order], cb[order]
             if by_parent:
-                px, dmd = pmin[fresh], dmd[order]
+                px, dmd = pmin[fi], dmd[order]
+            tm("reorder")
             dist = self.lookup(hh)
             hit = (dist >= 0).nonzero(as_tuple=True)[0]
             if len(hit):
@@ -490,6 +525,7 @@ class Searcher:
                         i = int(hit[j])
                         best_len[b] = t
                         best[b] = (g + 1, int(idx[par[i]]), int(mv[i]), ch[i].clone(), nz[i].clone(), hh[i].clone())
+            tm("endings")
             if sw is not None:
                 wb = torch.where(sw <= g, W2, W)
             if use_px and not by_parent:
@@ -501,8 +537,10 @@ class Searcher:
                 ch, nz, z0, hh, par, mv, cb, px = (x[kp] for x in (ch, nz, z0, hh, par, mv, cb, px))
                 if by_parent:
                     dmd = dmd[kp]
-            s, qs = self.score_q(ch) if by_head else (self.score(ch, cb), None)
+                tm("prefilter")
+            s, qs = self.score_q(ch, nz) if by_head else (self.score(ch, cb), None)
             self.n_scored += len(ch)
+            tm("network")
             if by_parent and not by_head:
                 diff = (s - pv[idx[par]]).double()
                 for col, m in ((0, dmd > 0), (2, dmd < 0)):
@@ -512,9 +550,9 @@ class Searcher:
                 c = (fit[:, 1] / fit[:, 0].clamp(min=1) - fit[:, 3] / fit[:, 2].clamp(min=1)) / 2
                 cscale = torch.where(both, c.clamp(min=0), torch.ones_like(c)).float()
             # best W per board: order by (board, score, hash) -- ties broken by the state's own hash, so a
-            # board gets the same beam whatever else is in the batch; rank within board < W
-            o0 = torch.argsort(hh, stable=True)
-            o1 = o0[torch.argsort(s[o0], stable=True)]
+            # board gets the same beam whatever else is in the batch; rank within board < W. The children are in
+            # (board, hash) order since the dedup above, so two stable sorts (score, then board) do it.
+            o1 = torch.argsort(s, stable=True)
             o = o1[torch.argsort(cb[o1], stable=True)]
             bs = cb[o]
             counts = torch.bincount(bs, minlength=B)
@@ -524,6 +562,7 @@ class Searcher:
                 wb = torch.where(sw <= g, W2, W)
             keep = rank < wb[bs]
             sel = o[keep]
+            tm("select")
             if self.prefilter_check:  # of the kept positions (boards that dropped something), how many pass at each a
                 rk, cnt = self._rank(px, hh, cb, B)
                 kept = torch.zeros(len(hh), dtype=torch.bool, device=dev)
@@ -547,7 +586,8 @@ class Searcher:
                 cut = torch.full((B,), float("inf"), device=dev)
                 cut.scatter_reduce_(0, bs[keep], s[o][keep].float(), reduce="amax", include_self=False)
                 self.cutoffs.append(cut.cpu())
-            layers.append((idx[par[sel]].to(torch.int32).cpu(), mv[sel].to(torch.int8).cpu()))
+            pm = torch.stack([idx[par[sel]].to(torch.int32), mv[sel].to(torch.int32)]).cpu()   # one copy (item 40)
+            layers.append((pm[0], pm[1].to(torch.int8)))
             if self.keep_links:
                 # a kept position reached from several parents in this layer is one state: the dedup keeps one copy,
                 # but every parent that generated it has it as a child (else a parent whose only good child was also
@@ -565,6 +605,7 @@ class Searcher:
             if len(recent) > self.seen_layers:
                 recent.pop(0)
             g += 1
+            tm("store")
         sols = []
         for b in range(B):
             if best[b] is None:

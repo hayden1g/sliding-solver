@@ -110,10 +110,29 @@ class QNet(ExcessNet):
         idx = (rr.clamp(0, n - 1) * n + cc.clamp(0, n - 1)).reshape(B, 1, -1).expand(B, C, -1)
         return (torch.gather(m.flatten(2), 2, idx) * ok).flatten(1)
 
-    def trunk_q(self, cells, n):
-        """Returns (score (B,), the head's raw input (B, d)). Every row of cells must hold exactly one blank."""
+    @staticmethod
+    def _window_rows(m, z, n, r):
+        """_window by rows: the same values, read as (2r+1)^2 whole cells of C contiguous channels from a channels-last
+        copy of m instead of C * (2r+1)^2 single elements (item 40; which is faster depends on the device)."""
+        B, C = m.shape[:2]
+        off = torch.arange(-r, r + 1, device=m.device)
+        rr = (z // n)[:, None, None] + off[None, :, None]
+        cc = (z % n)[:, None, None] + off[None, None, :]
+        ok = ((rr >= 0) & (rr < n) & (cc >= 0) & (cc < n)).reshape(B, 1, -1)
+        cell = (rr.clamp(0, n - 1) * n + cc.clamp(0, n - 1)).reshape(B, -1)                 # (B, w)
+        rows = m.flatten(2).transpose(1, 2).reshape(B * n * n, C)                           # one row of C per cell
+        out = rows[(cell + torch.arange(B, device=m.device)[:, None] * (n * n)).reshape(-1)]
+        return (out.view(B, -1, C).transpose(1, 2) * ok).flatten(1)
+
+    takes_blank = True   # trunk_q / forward_q accept the blank's cells (z), which the beam search already knows
+
+    def trunk_q(self, cells, n, z=None):
+        """Returns (score (B,), the head's raw input (B, d)). Every row of cells must hold exactly one blank. z (B,):
+        the blank's cell in each row, if the caller knows it; None finds it here, with .nonzero(), which makes the
+        CPU wait for the GPU (item 40: about 2 ms per 4096 positions)."""
         x, md = features(cells, n)
-        z = (cells == 0).nonzero()[:, 1]
+        if z is None:
+            z = (cells == 0).nonzero()[:, 1]
         parts = []
         h = self.stem(x)
         for i, blk in enumerate(self.blocks, 1):
@@ -130,9 +149,9 @@ class QNet(ExcessNet):
             u = (u.float() - self.q_mu) / self.q_sd
             return self.q3(F.relu(self.q2(F.relu(self.q1(u)))))
 
-    def forward_q(self, cells, n):
-        """Returns (pred_distance (B,), q (B, 4))."""
-        s, u = self.trunk_q(cells, n)
+    def forward_q(self, cells, n, z=None):
+        """Returns (pred_distance (B,), q (B, 4)). z: as trunk_q."""
+        s, u = self.trunk_q(cells, n, z)
         return s, self.move_head(u)
 
 

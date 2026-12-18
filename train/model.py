@@ -110,6 +110,20 @@ class QNet(ExcessNet):
         idx = (rr.clamp(0, n - 1) * n + cc.clamp(0, n - 1)).reshape(B, 1, -1).expand(B, C, -1)
         return (torch.gather(m.flatten(2), 2, idx) * ok).flatten(1)
 
+    @staticmethod
+    def _window_rows(m, z, n, r):
+        """_window by rows: the same values, read as (2r+1)^2 whole cells of C contiguous channels from a channels-last
+        copy of m instead of C * (2r+1)^2 single elements (item 40; which is faster depends on the device)."""
+        B, C = m.shape[:2]
+        off = torch.arange(-r, r + 1, device=m.device)
+        rr = (z // n)[:, None, None] + off[None, :, None]
+        cc = (z % n)[:, None, None] + off[None, None, :]
+        ok = ((rr >= 0) & (rr < n) & (cc >= 0) & (cc < n)).reshape(B, 1, -1)
+        cell = (rr.clamp(0, n - 1) * n + cc.clamp(0, n - 1)).reshape(B, -1)                 # (B, w)
+        rows = m.flatten(2).transpose(1, 2).reshape(B * n * n, C)                           # one row of C per cell
+        out = rows[(cell + torch.arange(B, device=m.device)[:, None] * (n * n)).reshape(-1)]
+        return (out.view(B, -1, C).transpose(1, 2) * ok).flatten(1)
+
     def trunk_q(self, cells, n):
         """Returns (score (B,), the head's raw input (B, d)). Every row of cells must hold exactly one blank."""
         x, md = features(cells, n)

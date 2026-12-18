@@ -667,6 +667,10 @@ def main():
     ap.add_argument("--prefilter-check", action="store_true",
                     help="score every child as usual and report how many of each layer's kept positions the prefilter "
                          "would have passed at a = 1, 1.25, 1.5, 2")
+    ap.add_argument("--warmup", action="store_true",
+                    help="before the timed batches, solve the first board once at width min(W, 200) and discard it, so "
+                         "the one-off loading of GPU kernels (about 7 s on the RX 9070 XT, item 40) is not in any "
+                         "board's seconds; the solutions are unchanged")
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--count", type=int, default=1 << 30)
     ap.add_argument("--device", default="auto")
@@ -732,6 +736,12 @@ def main():
             print(f"  boards {chunk[0]}..{chunk[-1]} at W={W}{f'->{W2}' if W2 else ''}: {sum(1 for i in chunk if i in sol)}/{len(chunk)} solved, "
                   f"{dt:.2f} s/board", flush=True)
 
+    if args.warmup and ids:
+        i0 = ids[0]
+        tw = time.time()
+        S.solve_batch([blist[i0]], min(args.W, 200), [int(args.cap_mult * mds[i0] + args.cap_add)])
+        S.n_scored, S.n_proxy, S.pf_stats = 0, 0, {}
+        print(f"  warm-up (board {i0} at W={min(args.W, 200)}, not timed, discarded): {time.time() - tw:.1f}s", flush=True)
     run(ids, args.W, args.W2)
     left = [i for i in ids if i not in sol]
     if left and args.retry:

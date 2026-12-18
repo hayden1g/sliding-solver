@@ -57,9 +57,12 @@ references', is replayed before it is counted. moves/MD = solution length divide
   gives 0.38% shorter solutions than the plain beam at W=1000 in 0.91x the time (0.36% shorter at W=2500, 0.95x). Time is
   summed over sizes: 5x5-8x8 are slower, 9x9-10x10 faster. Tuned kernels are per machine, so its solutions are reproducible
   on this PC only. The report-only numbers above are the plain beam's.
-* Our own scrambles (not used for any choice): best so far 476 moves on the 9x9 scramble (v23d, width 64000) and 4,005
-  summed over the five 10x10 scrambles: best per board over every run, 796 / 775 / 830 / 782 / 822 (fast search at width
-  128000 / 128000 / 256000; v23d at 64000; fast search at 256000). Items 35 and 39.
+* Same solutions, less time (item 40): the default search now finds exactly the same solutions in 0.68x the time
+  (fewer CPU-GPU waits per layer).
+* Our own scrambles (not used for any choice): best so far 476 moves on the 9x9 scramble (first v23d at width 64000; five
+  later runs tie it) and 3,989 summed over the five 10x10 scrambles: best per board over every run, 796 / 771 / 828 / 774 /
+  820 (fast search at width 128000 (item 39); prefilter 1 at 128000; plain v28_joint at 128000; prefilter 1 at 128000; fast
+  search on the transposed twin at 128000). Items 35, 39 and 41.
 
 ## Current results (dev boards)
 
@@ -217,6 +220,22 @@ DeepCubeA fork and Daanbe's released 8x8 weights. Solving with it, at any size:
 ```bash
 python train/beam_gpu.py boards.txt out.csv --model train/models/v28_joint.pt --amp --blend 0 --W 4000
 ```
+
+The default search on our PC (item 43) uses v28_joint with its move head (`train/models/v28h.pt`, not committed) as a
+prefilter. It gets one width per board size, fitted to the plain beam's time at W=1000 / W=2500:
+
+```bash
+python train/beam_gpu.py boards.txt out.csv --model train/models/v28h.pt --amp --blend 0 --K 12 \
+    --prefilter 1.2 --proxy head --tuned --chunk 4096 --W 2850
+```
+
+| Budget | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+|---|---|---|---|---|---|---|
+| plain W=1000 | 1150 | 1650 | 2450 | 2600 | 3000 | 2850 |
+| plain W=2500 | 3000 | 4100 | 5900 | 6300 | 7300 | 7150 |
+
+On 120 new dev boards per size this gives 0.52% shorter solutions than the plain beam at W=1000 (0.49% at W=2500) in
+0.95x / 0.97x the time, and shorter solutions at every size. The tuned kernels (`--tuned`) are per machine.
 
 Training data and models are not committed (`train/data/`, `train/models/` are gitignored).
 

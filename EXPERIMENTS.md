@@ -3606,6 +3606,95 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    README: a note on the faster search (item 38) and the new scramble bests. web/ unchanged. Elapsed (job 023): 21:23-22:55,
    about 1 h 30 min.
 
+40. v30: the same solutions in less time (Dec 17-18 2026; job 024, merged by job 027; designed by Claude (Fable 5.2) in the
+   claude.ai chat, at Hayden's request (Dec 17), who left "per-size widths" vs "a bigger network" to Claude; branch `v30-speed`
+   af3f61f / 587341e / 5c8dc5d, merged into main by job 027 as b21ab3e ("Merge v30 speed: same solutions in 0.68x the time"); tools
+   `train/prof_fast.py` (where a search's time goes, part by part), `train/v30_speed.py` (reference solutions and times for 30
+   searches x 12 boards; `check` exits 1 unless every row is identical), `train/test_v30.py`; files `train/data/v30/`, with
+   `REPORT.md` (local); its own seeded boards, no dev-gate, benchmark or test board).
+   Why. Item 38's search scores 2.25x fewer positions than the plain beam, yet at equal width it was only about 15% faster
+   (pilot: 0.581x against 0.675x of the reference's time; 8x8 not faster at all, 26.0 s against 26.3 s). So about 40% of its time
+   went into something other than the convolutions. Rule: a change is kept only if every solution of 360 boards (fast, fast_a1,
+   narrow, plain_t, plain at 5x5 ... 10x10, 12 boards each) stays the same letter for letter, it is faster, and it can be argued
+   exact. No dtype, chunk, batch-shape, fusion, width or tie-break change.
+   Claude's sandbox first (CPU; dropped):
+   - (1) Rank by a running average of a line's scores (key = (1-m) score + m (parent's key - 1)), v23d 6x6 W=100, 60 boards:
+     m=0.3 +0.07% (7 shorter / 41 equal / 12 longer), m=0.5 +0.28% (3 / 41 / 16).
+   - (2) "Peek": score + b x the move head's estimate of the best next score (v23d with item 33's 6x6 head, W=100). Without the
+     prefilter, b=0.5: -0.20% at 6x6 (180 boards, 41 / 116 / 23) and -0.10% at 5x5 (120 boards, 13 / 99 / 8). With prefilter 1.2
+     (the search in use): +0.07% (120 boards, 14 / 90 / 16). An exact one-move lookahead at 4x the cost: +0.00% (30 boards).
+   - (3) Predicting rollout outcomes (items 19, 21) from pooled features of frozen v23d by ridge regression, held-out boards:
+     correlation within a record 0.20 against the score's own 0.19 (roc128 + wlo, 600 records).
+   - (4) Averaging a network with its transposed twin in weight space (the twin itself is exact, max difference 3e-5): broken
+     (cosine of the weights 0.41; excess correlation 0.60). "A bigger network" was not retried (item 17, v3w).
+   Changes, each checked on the RX 9070 XT ("identical to the reference: 30 searches, 360 boards" for c1, k1 and k2):
+   - c1 (Claude's): the seen-check looks only at every second stored layer (a move changes the colour of the blank's cell);
+     `_rank` and the selection use two stable sorts instead of three; a part timer. 132.74 -> 132.25 s (0.996x).
+   - k1: the search hands the blank's cell to `QNet.forward_q` instead of finding it with `.nonzero()`, a CPU-GPU sync in every
+     4096-position chunk. 132.25 -> 94.96 s (0.718x).
+   - k2: fewer syncs per layer (expand's four nonzero as one over a (4, N) mask; pmin sized from the kept count; one nonzero for
+     order and pmin; one copy of a layer's parents and moves). 94.96 -> 91.11 s (0.959x).
+   - Not kept (identical, not 3% faster): t1 `_window_rows` for the head's taps (1.005x); t3 one window index for the four taps,
+     ReLU after the gather (0.987x); t5 cached per-size input planes (0.992x).
+   Usual-run seconds after a warm-up, 12 boards, 5x5 ... 10x10 (sum), main -> final:
+   | case | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 | sum |
+   |---|---|---|---|---|---|---|---|
+   | fast (item 38, W=1750) | 4.02 -> 3.00 | 7.36 -> 5.17 | 13.43 -> 8.63 | 21.53 -> 13.82 | 34.51 -> 23.11 | 51.89 -> 37.07 | 132.74 -> 90.80 (0.684x) |
+   | plain_t (v28_joint tuned, W=1000) | 2.29 -> 2.01 | 4.02 -> 3.60 | 7.74 -> 7.11 | 12.50 -> 11.85 | 23.09 -> 22.25 | 38.91 -> 37.62 | 88.55 -> 84.44 (0.954x) |
+   | plain (FAST, chunk 16384, W=1000) | 2.39 -> 2.14 | 4.68 -> 4.31 | 10.41 -> 9.92 | 17.99 -> 17.26 | 42.86 -> 41.77 | 73.03 -> 71.55 | 151.36 -> 146.95 (0.971x) |
+   Final fast (W=1750) / main's plain (W=1000), per size: 1.26 / 1.11 / 0.83 / 0.77 / 0.54 / 0.51 (sum 0.60): item 38's equal
+   time held only in the sum (item 43 fits widths per size).
+   Start-up: every beam_gpu.py run spends about 7 s (5.7-7.2 at every size) loading GPU kernels inside its first timed batch
+   (job 027 adds `--warmup`).
+   Reading: prof_fast.py syncs around every part, so it shows launch latency more than GPU work. A network-only probe gives
+   score_q 1.30 us per position at 10x10 (0.88 at 8x8), the move head about 0.2 of that. The final fast search at 10x10 is
+   about 29 s of network (padding included) in 37 s; at 8x8 about 10 of 14 s. The rest is per-layer bookkeeping, some ten
+   syncs and a few hundred small kernel launches per layer. Not tried (outside the rules, for a design): graph capture or
+   compile of a chunk or a layer.
+   Main has it: job 027 merged the branch, and `v30_speed.py check --tag merged` on main printed "identical to the reference:
+   30 searches, 360 boards". Test note: `train/v24_test.py` is flaky on this PC. It asserts `timeout <= N*60` on
+   `(start + N*60) - time.monotonic()`, and with Python 3.12's 15.6 ms clock on Windows the float difference can exceed
+   N*60 (at the current uptime for about a quarter of clock values at N=840). That is not a code fault.
+
+41. Scrambles: twins and more independent wide runs (report only) (Dec 17 2026; job 025; approved by Hayden in the claude.ai
+   chat; no gate, nothing chosen from these boards; files `train/data/scr025/` with `REPORT.md`, results in `results/`).
+   Hayden's five 10x10 scrambles and one 9x9. Item 39 found that width stopped paying past W=128,000 but that two runs of about
+   the same strength differ by 2-16 moves on a board. Item 8 found that a board's transposed twin is an equally good, different
+   run for free. So: 16 more runs at W=128,000 (and two at 64,000), each differing in a way that costs nothing. Settings,
+   all with `--amp --blend 0 --K 12 --retry 0 --batch 1 --tuned --chunk 4096`:
+   - a12: v28h `--prefilter 1.2 --proxy head` (item 38);
+   - a1: v28h `--prefilter 1`;
+   - old: v27h `--prefilter 1.2` (v23d's scores);
+   - plain: v28_joint.
+   Each setting was run on the originals and on their twins (`train/views.py transpose`, solutions mapped back and replayed).
+   Every run solved every board, with no out-of-memory error. Every solution in every `results/scrambles_10x10*.csv` (23 files)
+   and `results/scramble_9x9*.csv` (20 files) was replayed by summarize.replay and by `gen_data path`: all valid.
+   10x10, moves (seconds per board), T = twin:
+   | Run | #0 (MD 650) | #1 (MD 619) | #2 (MD 662) | #3 (MD 616) | #4 (MD 672) | Sum |
+   |---|---|---|---|---|---|---|
+   | a12 W=64000 T | 808 (130) | 787 (120) | 836 (127) | 780 (120) | 830 (127) | 4,041 |
+   | a12 W=128000 (item 39) | 796 (244) | 775 (228) | 832 (246) | 790 (235) | 824 (245) | 4,017 |
+   | a12 W=128000 T | 812 (249) | 783 (234) | 832 (248) | 788 (235) | 820 (244) | 4,035 |
+   | a1 W=128000 | 806 (211) | 771 (195) | 832 (210) | 774 (195) | 822 (208) | 4,005 |
+   | a1 W=128000 T | 810 (211) | 787 (199) | 834 (211) | 782 (197) | 830 (212) | 4,043 |
+   | old W=128000 | 810 (250) | 783 (233) | 834 (249) | 788 (235) | 830 (247) | 4,045 |
+   | old W=128000 T | 808 (247) | 783 (232) | 830 (247) | 784 (233) | 838 (249) | 4,043 |
+   | plain W=128000 | 804 (335) | 779 (321) | 828 (340) | 786 (320) | 822 (334) | 4,019 |
+   | plain W=128000 T | 802 (333) | 781 (322) | 830 (342) | 788 (321) | 828 (341) | 4,029 |
+   9x9 (MD 366), original / twin: a12 W=64000 480 / 480; a12 W=128000 480 / 476; a1 480 / 476; old 476 / 482; plain 482 / 476.
+   Best per board, 10x10: 796 (a12 W=128000, item 39) / 771 (a1) / 828 (plain) / 774 (a1) / 820 (a12 twin) = **3,989**
+   (was 796 / 775 / 830 / 782 / 822 = 4,005), 10 below 3,999. Each best is reached by exactly one of the 23 runs counted.
+   9x9: 476, unchanged, now reached by 6 runs.
+   Reading:
+   - Original against twin is noise: 0-16 moves per board, either sign. The originals were shorter in 4 of 5 settings by sum
+     on 10x10, the twins in 3 of 5 on 9x9.
+   - At W=128,000 the spread between runs is 6-18 moves per board, about what a doubling of width bought in item 39.
+   - a12, a1 and plain are level (mean of original and twin sums 4,026 / 4,024 / 4,024). old is about 20 moves worse.
+   - a1 takes 0.84x a12's time, plain 1.35x.
+   - The bests come from four different runs. Independent runs at W=128,000 paid 16 moves here, against 0 for doubling to
+     W=256,000.
+   Elapsed 2 h 59 min (16:08-19:07). Run on Astra's branch with main's search code (`git diff main` empty for the search files).
+
 42. v31: distilling the mean of two orientations (Astra's design) (Dec 17-18 2026; job 026; designed by Astra (Codex),
    branch `codex/v31-design` e3e0f44, merged into main as 7d01a27; reviewed by Claude in the claude.ai chat; the rule is
    `train/V31_DESIGN.md`, fixed before any run; code `train/v31.py`, `v31_data.py`, `v31_dev.py`, `v31_test.py`; files
@@ -3675,3 +3764,70 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
      (items 27, 34).
    - Closer agreement between the two orientations, at this dose, did not buy search quality. No alternative checkpoint, seed
      or width is tried (the design forbids it). One seed.
+
+43. v32: per-size widths at equal time (Dec 18 2026; job 027; designed by Claude in the claude.ai chat, approved by Hayden
+   there (Dec 18, 3:43 AM); code `train/v32_dev.py` (its docstring is the rule, fixed before any run), `train/test_v32.py`,
+   `beam_gpu.py --warmup`, commit 972243b on main after the v30 merge; files `train/data/v32/` (local: `fit.log`,
+   `confirm.log`, `fit/`, `confirm/`); fresh dev boards only, seed prefixes 78 (fit) and 79 (confirm), checked disjoint).
+   Why. Item 38's search (v29) runs at W=1750 / 4400 and held equal time only summed over sizes. After item 40 its time
+   per size against the plain beam at W=1000 was 1.26 / 1.11 / 0.83 / 0.77 / 0.54 / 0.51x (5x5 ... 10x10). So the small
+   sizes ran over the plain beam's time and the large ones far under it.
+   Rule (v32_dev.py):
+   - Reference: v28_joint plain beam (`--amp --blend 0 --K 12 --retry 0`, MIOpen FAST, default chunk) at W=L, L=1000 and 2500.
+   - Arm: v28h with `--prefilter 1.2 --proxy head --tuned --chunk 4096` at W_n(L).
+   - Both runs use `--warmup` (board 0 solved once at W=200, untimed and discarded) and v27_dev.even_batch.
+   - Time is the arm's seconds summed over the boards kept, divided by the reference's.
+   - Fit: 40 boards per size and at most 4 widths, chosen by time alone; moves are never looked at. The first width is
+     round50(L x GUESS[n]). While a time is outside 0.94-1.00x, the next width is the last one scaled to 0.97x.
+     W_n(L) = the widest width with time <= 1.00x.
+   - Confirm: 120 other boards per size.
+     - L=1000: mean of the six sizes' changes <= -0.35%, with its 95% paired-bootstrap interval below zero; no size above +0.10%.
+     - L=2500: mean <= -0.20%; no size above +0.25%.
+     - Both: every size's time <= 1.05x and the summed time <= 1.02x.
+     - A pass at both makes the arm at W_n(1000) / W_n(2500) the default search.
+   - Item 33's rule for unsolved boards: dropped from both sides; more than 2 at one size stops without a result.
+   - Every kept solution is replayed twice (v27_dev.verified_partial).
+   Fit: every width tried, with its time against the reference (40 boards):
+   | Size | L=1000 (reference s/board) | L=2500 (reference s/board) |
+   |---|---|---|
+   | 5x5 | 1350 1.076x, 1200 1.015x, 1100 0.924x, **1150 0.962x** (0.132) | 3400 1.046x, 3150 1.004x, **3000 0.972x** (0.284) |
+   | 6x6 | 1550 0.894x, **1650 0.942x** (0.311) | 3850 0.903x, **4100 0.960x** (0.658) |
+   | 7x7 | 2050 0.830x, 2350 0.925x, **2450 0.955x** (0.736) | 5100 0.837x, **5900 0.971x** (1.673) |
+   | 8x8 | 2200 0.809x, **2600 0.956x** (1.339) | 5550 0.849x, **6300 0.963x** (3.113) |
+   | 9x9 | 3150 1.010x, **3000 0.982x** (2.648) | 7850 1.037x, **7300 0.980x** (6.275) |
+   | 10x10 | 3350 1.131x, **2850 0.967x** (4.121) | 8350 1.130x, **7150 0.970x** (10.028) |
+   Fitted widths (5x5 ... 10x10): W_n(1000) = 1150 / 1650 / 2450 / 2600 / 3000 / 2850 (1.15-3.00x L); W_n(2500) = 3000 / 4100
+   / 5900 / 6300 / 7300 / 7150 (1.20-2.92x L). Every fit run solved 40/40 and verified.
+   Confirm, 120 boards per size. Every run solved 120/120 and verified, so no board was dropped. Mean moves reference ->
+   arm, change, shorter / equal / longer, time ratio:
+   | Size | L=1000 | L=2500 |
+   |---|---|---|
+   | 5x5 | 102.58 -> 102.49, -0.081%, 7/111/2, 0.893x | 102.28 -> 102.16, -0.114%, 8/111/1, 0.928x |
+   | 6x6 | 177.63 -> 177.15, -0.272%, 28/87/5, 0.919x | 176.63 -> 176.33, -0.170%, 21/94/5, 0.954x |
+   | 7x7 | 285.64 -> 283.93, -0.601%, 57/50/13, 1.016x | 283.93 -> 282.16, -0.622%, 63/50/7, 0.984x |
+   | 8x8 | 424.02 -> 421.36, -0.629%, 74/26/20, 0.989x | 420.93 -> 418.69, -0.531%, 69/25/26, 0.973x |
+   | 9x9 | 614.17 -> 609.15, -0.817%, 85/12/23, 0.928x | 608.95 -> 605.25, -0.608%, 84/12/24, 0.973x |
+   | 10x10 | 840.71 -> 834.91, -0.690%, 84/6/30, 0.941x | 835.48 -> 828.11, -0.882%, 90/8/22, 0.970x |
+   - L=1000: mean of sizes -0.515% (95% paired bootstrap -0.593 to -0.440%); 8-10 pooled -0.718% (-0.859 to -0.573%); summed
+     time 0.948x. "L=1000: meets the rule."
+   - L=2500: mean of sizes -0.488% (-0.554 to -0.422%); 8-10 pooled -0.713% (-0.833 to -0.586%); summed time 0.971x.
+     "L=2500: meets the rule."
+   - The script printed "confirm pass: per-size widths L=1000: 1150 / 1650 / 2450 / 2600 / 3000 / 2850; L=2500: 3000 / 4100
+     / 5900 / 6300 / 7300 / 7150".
+   Verdict: ADOPTED. On this PC the default search is now v28h with item 38's command, `beam_gpu.py --model
+   train/models/v28h.pt --amp --blend 0 --K 12 --prefilter 1.2 --proxy head --tuned --chunk 4096`, at one width per size:
+   - in place of W=1000: 1150 / 1650 / 2450 / 2600 / 3000 / 2850 (5x5 ... 10x10);
+   - in place of W=2500: 3000 / 4100 / 5900 / 6300 / 7300 / 7150.
+   This replaces item 38's W=1750 / 4400. Future gates use it as their reference only when a job says so.
+   Reading:
+   - Item 38 against the same reference gave -0.378% / -0.357% at 0.905x / 0.946x on other boards. Per-size widths give
+     -0.515% / -0.488% at 0.948x / 0.971x, and now every size is at or under the reference's time (largest 1.016x, 7x7 at
+     L=1000).
+   - The gain is in the large sizes, where item 38 ran far under its time: the widths there are 2.85-3.00x L.
+   - 5x5 and 6x6 got narrower than item 38's 1750 (1150 / 1650 at L=1000) and are still shorter than the plain beam.
+   - The confirm time ratios at 5x5/6x6 (0.89-0.95x) are lower than the fit's (0.94-0.97x): small-size times are short and
+     noisy.
+   - One fit and one confirm. The kernels are tuned for this machine, so the widths are for this PC only. web/ is unchanged.
+   Elapsed: job 027 03:50-07:45 (merge and tests about 20 min; fit 04:10-05:24; confirm 05:24-07:35). Test note: step 0's
+   `train/v24_test.py` failed on its timeout assertion in about half of the runs (item 40's clock flake); every other test
+   passed.

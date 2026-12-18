@@ -41,20 +41,28 @@ each), following `AGENTS.md`.
   -0.22; -0.15 / -0.16 / -0.40 / -0.37 / -0.30 / -0.49% at 5x5 ... 10x10), -0.21% at W=2500, equal time. The gain is the average:
   M alone was -0.25% vs v23d in the pilot and level with v28_joint (-0.01%); continuing M on the old recipe alone hurt (+0.12%).
   One seed. web/ runs v28_joint since Dec 16 (item 36); README report-only numbers are v28_joint (item 37).
-- Default search on this PC: **v29** (item 38, Dec 16), ADOPTED. It is v28_joint plus its move head v28h (`train/models/v28h.pt`,
+- Default search on this PC: **v32** (item 43, Dec 18), ADOPTED: v29's command (below) at one width per size, fitted to
+  the plain beam's time: in place of W=1000 1150 / 1650 / 2450 / 2600 / 3000 / 2850, in place of W=2500 3000 / 4100 / 5900 /
+  6300 / 7300 / 7150 (5x5 ... 10x10). Confirm on 120 fresh dev boards per size vs v28_joint plain: -0.515% mean of sizes at
+  W=1000 (-0.59 to -0.44), 0.948x time; -0.488% at W=2500 (-0.55 to -0.42), 0.971x; every size shorter, every size's time
+  <= 1.02x. `beam_gpu.py --warmup` keeps the ~7 s kernel loading out of timed boards. Future gates use v32 as their reference
+  only when a job says so.
+- v30 (item 40, Dec 17-18; merged by job 027): exact speed-ups (no `.nonzero()` per chunk, fewer syncs per layer), the same
+  solutions in 0.68x the time (`v30_speed.py check`). `train/v24_test.py` is flaky on this PC (clock rounding, item 40).
+  Scrambles (item 41): 10x10 best per board sums to 3,989; 9x9 476.
+- v29 (item 38, Dec 16), ADOPTED then, superseded by v32's widths. It is v28_joint plus its move head v28h (`train/models/v28h.pt`,
   local) as prefilter at A=1.2, with tuned MIOpen kernels and chunk 4096:
   `beam_gpu.py --model train/models/v28h.pt --amp --blend 0 --K 12 --prefilter 1.2 --proxy head --tuned --chunk 4096`.
-  It runs at W=1750 in place of 1000 and W=4400 in place of 2500.
+  It ran at W=1750 in place of 1000 and W=4400 in place of 2500.
   - Full gate on fresh dev boards vs v28_joint plain (FAST, chunk 16384): -0.378% mean of sizes at W=1000 (-0.45 to -0.31), 0.905x
     time; -0.357% at W=2500, 0.946x. Every size shorter.
   - Equal time holds only in the sum over sizes: 5x5-8x8 take 1.1-1.8x the time, 9x9/10x10 0.8-0.87x.
   - Tuned kernels (`train/data/miopen_tuned/`) are per machine, so solutions are reproducible on this PC only. web/ and README
     are unchanged.
-  - Future gates use v29 as their reference only when a job says so.
 - v31 (item 42, Dec 18; Astra's design): distilling the mean of the two orientations (sym), with copy / plain controls, NOT
   ADOPTED. Pilot at W=1750 vs v28h, mean of sizes: sym -0.064% (-0.14 to +0.01; rule -0.20%), copy -0.010%, plain +0.003%,
   0.99x time. Sym cut reversals 34.6 -> 31.9% at 10x10, but search barely moved; 8-10 pooled -0.16% vs both controls
-  (report only). Items 40 (v30 speed, branch `v30-speed`) and 41 (job 025 scrambles) are still to be recorded.
+  (report only).
 - v27 (item 33, Dec 16): a move head on frozen v23d (`model.QNet`, `train/v27_head.py`; R2 .85 of the net's own child-minus-
   parent change) as the beam's prefilter (`--prefilter A --proxy head`): score only the best ceil(A x W) children, spend the
   saving on width. NOT ADOPTED, by 0.007 points: A=1.2 at 1.45x width vs v23d's plain beam on fresh boards -0.243% mean of

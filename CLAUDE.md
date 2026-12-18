@@ -34,7 +34,7 @@ each), following `AGENTS.md`.
   Smoke test and throughput benchmark: `python train/gpu_check.py`.
 
 
-## Current state (Dec 16 2026)
+## Current state (Dec 18 2026)
 - Best net: **v28_joint** (item 34, Dec 16; Astra's design): the elementwise mean M of v24_self, v24_flip and v25m (three
   4,000-step updates of v23d), then 4,000 steps (seed 280) of v23d's recipe plus self / flip / standard / wide round-3 files at
   5/16, 5/16, 5/16, 1/16 (`train/v28_dev.py`). Full gate on fresh dev boards vs v23d: -0.31% mean of sizes at W=1000 (-0.40 to
@@ -51,6 +51,10 @@ each), following `AGENTS.md`.
   - Tuned kernels (`train/data/miopen_tuned/`) are per machine, so solutions are reproducible on this PC only. web/ and README
     are unchanged.
   - Future gates use v29 as their reference only when a job says so.
+- v31 (item 42, Dec 18; Astra's design): distilling the mean of the two orientations (sym), with copy / plain controls, NOT
+  ADOPTED. Pilot at W=1750 vs v28h, mean of sizes: sym -0.064% (-0.14 to +0.01; rule -0.20%), copy -0.010%, plain +0.003%,
+  0.99x time. Sym cut reversals 34.6 -> 31.9% at 10x10, but search barely moved; 8-10 pooled -0.16% vs both controls
+  (report only). Items 40 (v30 speed, branch `v30-speed`) and 41 (job 025 scrambles) are still to be recorded.
 - v27 (item 33, Dec 16): a move head on frozen v23d (`model.QNet`, `train/v27_head.py`; R2 .85 of the net's own child-minus-
   parent change) as the beam's prefilter (`--prefilter A --proxy head`): score only the best ceil(A x W) children, spend the
   saving on width. NOT ADOPTED, by 0.007 points: A=1.2 at 1.45x width vs v23d's plain beam on fresh boards -0.243% mean of

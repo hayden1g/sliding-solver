@@ -3605,3 +3605,73 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
      (the 10x10 best mixes three runs), so pooling runs gives more than width alone.
    README: a note on the faster search (item 38) and the new scramble bests. web/ unchanged. Elapsed (job 023): 21:23-22:55,
    about 1 h 30 min.
+
+42. v31: distilling the mean of two orientations (Astra's design) (Dec 17-18 2026; job 026; designed by Astra (Codex),
+   branch `codex/v31-design` e3e0f44, merged into main as 7d01a27; reviewed by Claude in the claude.ai chat; the rule is
+   `train/V31_DESIGN.md`, fixed before any run; code `train/v31.py`, `v31_data.py`, `v31_dev.py`, `v31_test.py`; files
+   `train/data/v31/` (local, `job.json` and `run.log`); dev boards only). Item numbers 40 and 41 are left for jobs 024 (v30
+   speed, branch `v30-speed`) and 025 (scrambles), which Claude records later.
+   Three 3,200-step updates of v28_joint, seed 310, the same source and subset draws: all 40 original layer files and weights,
+   plus six paired files built from item 31's `v24_self_NxN.npz` (each layer permuted with `default_rng([310, n])`, groups of 16
+   positions plus their exact goal-preserving transposes; 39,144 / 56,296 / 73,864 / 77,056 / 99,440 / 120,032 rows at
+   5x5 ... 10x10, of which 35,248 / 50,536 / 66,504 / 69,320 / 89,208 / 108,168 training), drawn at `@0@0.5`. Extra loss on
+   scores centred per half, weight 0.5: none (plain), each view against its own frozen parent scores (copy), both views
+   against the mean of the parent's two views (sym). Each trunk got its own item 38 head (`v27_head.py`, 30,000 steps), then
+   item 38's search (prefilter 1.2, proxy head, tuned, chunk 4096) at W=1750 against v28h on 100 fresh dev boards per size
+   (prefix 80). Preflight: "34 layer lists, 9780 native starts and their transposes disjoint". 131 inputs hashed into
+   `job.json`, pins v28_joint 357363826d617c42..., v28h beffd2fd434d478f.... Final sha256: v31_plain ab6f6dfbe97be3a1,
+   v31_plainh 3b2e7e51c54b5d71, v31_copy 3c5bb0d0a5782d29, v31_copyh 5ce266a437f8927d, v31_sym bcfdf822e4c47b17,
+   v31_symh d763c66f4a8fe58c (all local, `train/models/`).
+
+   Elapsed by phase (minutes): pairs 1.6; trunks 39.9 / 40.3 / 40.2 (plain / copy / sym); heads 16.8 / 16.6 / 16.6; pilot
+   61.3; 3 h 53 min of the 525-minute limit (23:10-03:03; the full stage did not run). A first launch at 23:08 stopped at once
+   with "untracked v31 files, refusing to overwrite": the runner had created `train/data/v31/run.log` itself (the job's `tee`
+   would do the same). The runner removed its two files and relaunched with the log elsewhere, copied to `run.log` afterwards.
+
+   Held-out paired diagnostics (384 groups per size from the complete archives): reversal fraction / half-difference RMS /
+   error against the frozen mean / spread:
+   | Size | parent | plain | copy | sym |
+   |---|---|---|---|---|
+   | 5x5 | 25.8% / .322 / .322 / 1.041 | 25.7% / .334 / .353 / 1.067 | 25.4% / .320 / .327 / 1.043 | 23.6% / .274 / .291 / .969 |
+   | 6x6 | 29.5% / .350 / .350 / .930 | 28.9% / .363 / .384 / .965 | 28.9% / .349 / .356 / .937 | 27.1% / .298 / .314 / .863 |
+   | 7x7 | 31.1% / .383 / .383 / .897 | 30.9% / .396 / .417 / .931 | 30.9% / .381 / .388 / .904 | 28.6% / .324 / .341 / .826 |
+   | 8x8 | 32.8% / .403 / .403 / .836 | 32.3% / .415 / .437 / .873 | 32.3% / .400 / .407 / .843 | 30.5% / .342 / .358 / .769 |
+   | 9x9 | 33.3% / .441 / .441 / .862 | 32.9% / .454 / .479 / .905 | 32.7% / .437 / .445 / .871 | 30.7% / .372 / .389 / .789 |
+   | 10x10 | 34.6% / .472 / .472 / .891 | 34.3% / .492 / .516 / .940 | 33.8% / .470 / .479 / .904 | 31.9% / .403 / .422 / .819 |
+   Head R2 at 30,000 steps, 5x5 ... 10x10 (mean; go needs >= .60): plain .850 / .842 / .837 / .836 / .835 / .829 (.838);
+   copy .861 / .854 / .848 / .848 / .847 / .842 (.850); sym .886 / .880 / .875 / .876 / .875 / .870 (.877). v28h: .851.
+
+   Pilot, W=1750, 100 boards per size: every arm and the reference solved 100/100 at every size, so no board was dropped. Both
+   replays (summarize.replay and `gen_data path`) agree on every CSV. Mean moves (s/board) 5x5 ... 10x10:
+   | | 5x5 | 6x6 | 7x7 | 8x8 | 9x9 | 10x10 |
+   |---|---|---|---|---|---|---|
+   | v28h (reference) | 102.01 (0.337) | 179.15 (0.542) | 288.45 (0.926) | 429.52 (1.479) | 611.51 (2.259) | 837.71 (3.524) |
+   | v31_plain | 101.93 (0.320) | 179.13 (0.545) | 288.35 (0.935) | 429.70 (1.460) | 611.93 (2.259) | 837.97 (3.488) |
+   | v31_copy | 101.97 (0.320) | 179.29 (0.547) | 287.95 (0.925) | 429.34 (1.466) | 611.11 (2.252) | 839.21 (3.491) |
+   | v31_sym | 101.93 (0.319) | 179.37 (0.542) | 288.07 (0.924) | 429.32 (1.474) | 610.89 (2.245) | 836.45 (3.477) |
+   Change against v28h, per size (5x5 ... 10x10), mean of sizes (95% paired bootstrap), worst size, time ratio:
+   - v31_plain: -0.078 / -0.011 / -0.035 / +0.042 / +0.069 / +0.031%; mean +0.003% (-0.078 to +0.084); worst +0.069%; 0.993x.
+   - v31_copy: -0.039 / +0.078 / -0.173 / -0.042 / -0.065 / +0.179%; mean -0.010% (-0.088 to +0.070); worst +0.179%; 0.993x.
+   - v31_sym: -0.078 / +0.123 / -0.132 / -0.047 / -0.101 / -0.150%; mean -0.064% (-0.143 to +0.010); worst +0.123%; 0.991x.
+   (8-10 pooled, no vote: plain +0.046%, copy +0.049%, sym -0.111% (-0.254 to +0.028).)
+   The rule (mean <= -0.20%, worst size <= +0.50%, time <= 1.03x) is missed by every arm. There is no winner, so the full stage
+   (prefix 81) was not generated or run. "pilot missed. Keep v28h."
+   Pilot contrasts (report only, subject to selection):
+   - copy vs plain -0.013% (-0.086 to +0.065).
+   - sym vs plain -0.067% (-0.140 to +0.004); 8-10 pooled -0.156% (-0.283 to -0.028).
+   - sym vs copy -0.054% (-0.128 to +0.016); 8-10 pooled -0.160% (-0.294 to -0.023); 10x10 -0.329%.
+
+   Verdict: NOT ADOPTED. v29 (v28_joint + v28h, item 38) stays the default search.
+   Reading:
+   - Sym did what it was trained to do. Against the parent and against copy it cut reversals by about 2-3 points at every
+     size (10x10 34.6% -> 31.9%), and the half-difference and the error against the mean by about 15%.
+   - Its spread also fell by 7-9%, so part of that is score compression. Its head fits better (R2 .877 against .838 / .850),
+     probably because its scores are smoother.
+   - Search barely moved. Sym's -0.06% mean is a third of the rule, and its interval includes zero. Its only hint is at 8-10
+     (pooled -0.16% against both controls, intervals below zero), which echoes item 8's large-board half. It is selected
+     after the fact and has no vote.
+   - Copy kept the parent's scores (error against its own targets close to the parent's) and bought nothing over plain.
+   - Plain drifted (error against the mean +5-9%) and was level with v28h: v28_joint's recipe is saturated at this dose
+     (items 27, 34).
+   - Closer agreement between the two orientations, at this dose, did not buy search quality. No alternative checkpoint, seed
+     or width is tried (the design forbids it). One seed.

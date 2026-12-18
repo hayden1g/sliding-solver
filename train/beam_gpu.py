@@ -276,16 +276,26 @@ class Searcher:
         ss = torch.zeros_like(sums).index_add_(1, g, dev * dev)
         return (sums / cnt)[:, g], (ss / (cnt - 1).clamp(min=1)).sqrt()[:, g]
 
-    def score_q(self, cells):
-        """The single network's score of each position and its move head's four outputs (proxy "head")."""
+    def score_q(self, cells, z=None):
+        """The single network's score of each position and its move head's four outputs (proxy "head"). z: the blank's
+        cell of each position, if known; a network that takes it (model.QNet.takes_blank) then need not find it with
+        .nonzero(), which made the CPU wait for the GPU once per chunk (item 40). The padding rows are goal boards,
+        whose blank is the last cell."""
         m, C = len(cells), self.chunk
         pad = (-m) % C
         if pad:
             cells = torch.cat([cells, self.goal[None].expand(pad, -1)])
+        if not getattr(self.net, "takes_blank", False):
+            z = None
+        if z is not None and pad:
+            z = torch.cat([z.long(), torch.full((pad,), self.N - 1, dtype=torch.long, device=z.device)])
         ss, qs = [], []
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
             for i in range(0, len(cells), C):
-                a, b = self.net.forward_q(cells[i:i + C], self.n)
+                if z is None:
+                    a, b = self.net.forward_q(cells[i:i + C], self.n)
+                else:
+                    a, b = self.net.forward_q(cells[i:i + C], self.n, z[i:i + C].long())
                 ss.append(a.float()); qs.append(b.float())
         return torch.cat(ss)[:m], torch.cat(qs)[:m]
 
@@ -441,7 +451,7 @@ class Searcher:
                 raise ValueError("proxy 'head' needs a network with a move head (model.QNet)")
         if by_parent:
             # scores of the stored layer's positions (and, for "head", their move heads' outputs)
-            pv, qv = self.score_q(cells) if by_head else (self.score(cells, bid), None)
+            pv, qv = self.score_q(cells, z) if by_head else (self.score(cells, bid), None)
             self.n_scored += B
             # per-board running sums of (child score - parent score) by sign of dMD: n+, sum+, n-, sum-
             fit = torch.zeros(B, 4, dtype=torch.float64, device=dev)
@@ -517,7 +527,7 @@ class Searcher:
                 if by_parent:
                     dmd = dmd[kp]
                 tm("prefilter")
-            s, qs = self.score_q(ch) if by_head else (self.score(ch, cb), None)
+            s, qs = self.score_q(ch, nz) if by_head else (self.score(ch, cb), None)
             self.n_scored += len(ch)
             tm("network")
             if by_parent and not by_head:

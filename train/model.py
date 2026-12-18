@@ -124,10 +124,15 @@ class QNet(ExcessNet):
         out = rows[(cell + torch.arange(B, device=m.device)[:, None] * (n * n)).reshape(-1)]
         return (out.view(B, -1, C).transpose(1, 2) * ok).flatten(1)
 
-    def trunk_q(self, cells, n):
-        """Returns (score (B,), the head's raw input (B, d)). Every row of cells must hold exactly one blank."""
+    takes_blank = True   # trunk_q / forward_q accept the blank's cells (z), which the beam search already knows
+
+    def trunk_q(self, cells, n, z=None):
+        """Returns (score (B,), the head's raw input (B, d)). Every row of cells must hold exactly one blank. z (B,):
+        the blank's cell in each row, if the caller knows it; None finds it here, with .nonzero(), which makes the
+        CPU wait for the GPU (item 40: about 2 ms per 4096 positions)."""
         x, md = features(cells, n)
-        z = (cells == 0).nonzero()[:, 1]
+        if z is None:
+            z = (cells == 0).nonzero()[:, 1]
         parts = []
         h = self.stem(x)
         for i, blk in enumerate(self.blocks, 1):
@@ -144,9 +149,9 @@ class QNet(ExcessNet):
             u = (u.float() - self.q_mu) / self.q_sd
             return self.q3(F.relu(self.q2(F.relu(self.q1(u)))))
 
-    def forward_q(self, cells, n):
-        """Returns (pred_distance (B,), q (B, 4))."""
-        s, u = self.trunk_q(cells, n)
+    def forward_q(self, cells, n, z=None):
+        """Returns (pred_distance (B,), q (B, 4)). z: as trunk_q."""
+        s, u = self.trunk_q(cells, n, z)
         return s, self.move_head(u)
 
 

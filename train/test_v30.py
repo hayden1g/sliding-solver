@@ -334,4 +334,38 @@ try:
           "seconds against the reference or an earlier tag, replay, stops: ok")
 finally:
     sp.subprocess.run = real_run
+
+
+# 6. the blank's cells handed to QNet.forward_q (item 40, k1)
+with torch.no_grad():
+    g = torch.Generator().manual_seed(11)
+    for cfg in ({}, {"qr": 2, "qtaps": (1, 3), "qraw": -1}):
+        net = model.QNet(ch=8, blocks=4, q=16, **{"qtaps": (2, 4), **cfg}).eval()
+        for p in net.parameters():
+            p.copy_(torch.randn(p.shape, generator=g) * 0.3)   # every weight nonzero, so the head's inputs all matter
+        for n in (3, 5, 8):
+            cells = torch.stack([torch.randperm(n * n, generator=g) for _ in range(37)]).to(torch.uint8)
+            z = (cells == 0).nonzero()[:, 1]
+            for a, b in zip(net.forward_q(cells, n), net.forward_q(cells, n, z)):
+                assert torch.equal(a, b)
+        # the search: the same network outputs on every call, and the same solutions, with z passed (takes_blank) and
+        # without (the instance flag set to False: the old path); chunk 7 pads the last chunk of nearly every call
+        n = 5
+        bl = [walk(n, 60) for _ in range(4)]
+        caps = [int(3 * bg.manhattan(b, n) + 50) for b in bl]
+        logs, sols = [], []
+        for takes in (True, False):
+            net.takes_blank = takes
+            log, real = [], net.forward_q
+            net.forward_q = lambda c, nn, z=None, real=real, log=log: log.append(real(c, nn, z)) or log[-1]
+            S = bg.Searcher(n, "cpu", [net], "net", 4, chunk=7)
+            S.prefilter, S.proxy = 1.2, "head"
+            sols.append(S.solve_batch(bl, 20, caps))
+            del net.forward_q
+            logs.append(log)
+        del net.takes_blank
+        assert len(logs[0]) == len(logs[1]) > 50 and sols[0] == sols[1]
+        assert all(torch.equal(a[0], b[0]) and torch.equal(a[1], b[1]) for a, b in zip(*logs))
+print("6. QNet.forward_q with the blank's cells given equals forward_q finding them; the prefiltered search gives the "
+      "same network outputs call for call and the same solutions either way: ok")
 print("all passed")

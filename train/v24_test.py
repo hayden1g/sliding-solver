@@ -233,6 +233,11 @@ with redirect_stdout(io.StringIO()):
 print("6. v23 pilot and full thresholds, control ineligible, time, CI and second width: ok")
 
 
+# deadline - time.monotonic() can exceed the budget by a rounding error when the clock has not ticked since the start
+# (Windows: 15.6 ms ticks; item 40). EPS allows that, nothing more.
+EPS = 1e-3
+
+
 def dry_run(case):
     # Real orchestration, file hashing and decision code. Replace the costly subprocesses.
     calls = []
@@ -243,7 +248,7 @@ def dry_run(case):
         ref.write_bytes(b"parent")
 
         def fake(cmd, check, timeout):
-            assert check and 0 < timeout <= dev.JOB_MINUTES * 60
+            assert check and 0 < timeout <= dev.JOB_MINUTES * 60 + EPS
             if cmd[1] == "boards":
                 n, count, seed = map(int, cmd[2:5])
                 kind = cmd[5].stem.split("_")[1]
@@ -256,7 +261,7 @@ def dry_run(case):
                         print("/".join(" ".join(map(str, row)) for row in c.reshape(n, n)), file=f)
             elif cmd[3] == "train/v24_data.py":
                 if "--screen" in cmd:
-                    assert timeout <= 90 * 60 and cmd[4] == "8"
+                    assert timeout <= 90 * 60 + EPS and cmd[4] == "8"
                     if case == "timeout":
                         raise subprocess.TimeoutExpired(cmd, timeout)
                     (root / "v24_screen.npz").write_bytes(b"fixture")
@@ -271,7 +276,7 @@ def dry_run(case):
                 width = int(cmd[cmd.index("--W")+1])
                 assert "--amp" in cmd and cmd[cmd.index("--retry")+1] == "0" and cmd[cmd.index("--K")+1] == "12"
                 stage, n = cmd[4].stem.split("_")[1:]
-                assert timeout <= (180 if stage == "pilot" else 420) * 60
+                assert timeout <= (180 if stage == "pilot" else 420) * 60 + EPS
                 calls.append((stage, int(n), width, name))
                 cmd[5].write_text("id,moves\n0,1000\n" if case == "bad_length" else "id,moves\n")
                 if case == "change" and stage == "pilot":

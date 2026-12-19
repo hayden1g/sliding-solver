@@ -3893,3 +3893,79 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    - On Hayden's five scrambles the same search at W=128000 (item 39) gave 4,017 / 3,219 MD = 1.248, inside this interval.
      The better estimate for a random 10x10 is 1.255 (1.247-1.264), about 3 min per board.
    - Elapsed 16:24-18:29, 2 h 05 min (runs 16:25:48-18:27:09).
+
+45. Browser solver: the fast search (move-head prefilter) (Dec 18 2026; job 032; code by Claude in the claude.ai chat, asked
+   for by Hayden there ("lets update the website now"); no training or selection; NOT published, GitHub Pages stays off;
+   files `train/data/web45/` (local)).
+   The change (`web/`):
+   - `solver.mjs`: `solve(board, {W, prefilter})` with `new Solver(n, score, {scoreQ})` is `beam_gpu.py --prefilter 1.2
+     --proxy head`. Each child's proxy = parent score + its change in MD + the parent's move-head output for that move. A
+     state's copies within a layer keep the lowest proxy. Only the best ceil(1.2 W) children by (proxy, key) are scored.
+     Without `prefilter` nothing changes. `windowIndices` gives the head's 3x3 / 5x5 window indices.
+   - `export_onnx_q.py` (new): exports a QNet (v28h) with inputs x, w1, w2 and outputs excess, q.
+   - `worker.js`: also loads `model_q.onnx`. It is optional: without it the page offers the plain search only. `scoreQ`;
+     the fast search in bench (time estimates) and solve.
+   - `index.html`: a "Fast search" checkbox, on by default when `model_q.onnx` loads. Fast presets 200 / 500 / 1750 / 7000
+     (plain 100 / 300 / 1000 / 4000).
+   - `test_prefilter.mjs` (new). `web/README.md`.
+   Claude's sandbox check (Node + onnxruntime-node on the CPU, 8 boards of 6x6 at W=300): the JS search gives exactly
+   beam_gpu.py's total moves, plain 1,449 = 1,449 (v28_joint) and prefiltered 1,451 = 1,451 (v28h `--prefilter 1.2 --proxy
+   head`), with 0.48x the positions scored. The export's largest |ONNX - PyTorch| was 1.2e-4 (score) and 2.0e-6 (q).
+   Step 1 on this PC: `python web/export_onnx_q.py train/models/v28h.pt web/model_q.onnx` (2,400,596 bytes, sha256
+   3d9fa7e645f4e10f...). Largest |score - PyTorch| / |q - PyTorch| over 64 random boards:
+   - 3x3 7.63e-06 / 1.67e-06
+   - 4x4 7.63e-06 / 1.58e-06
+   - 5x5 1.53e-05 / 1.55e-06
+   - 6x6 1.53e-05 / 1.67e-06
+   - 8x8 6.10e-05 / 1.37e-06
+   - 10x10 6.10e-05 / 1.31e-06
+   - 13x13 1.22e-04 / 1.13e-06
+   The export printed "ok: web/model_q.onnx". `node --test web/test_solver.mjs`: 18 pass, 1 todo, 0 fail;
+   `node --test web/test_prefilter.mjs`: 8 pass, 0 fail.
+   Page timings, measured exactly as item 36:
+   - Headed Chrome, RX 9070 XT via `--use-adapter-luid=0,90035`; the page showed "GPU (WebGPU): amd rdna-4" and offered
+     "Fast search".
+   - The same boards as item 36: `train/data/scramble_9x9.txt` (MD 366) and `scramble_6x6.txt` (MD 150). One browser
+     session per board, runs in the order listed.
+   - Item 36's driver, copied to `train/data/web45/drive.mjs`, ticks or unticks "Fast search" and types the width.
+   - Columns: time = the page's seconds; estimate = what the page showed before solving; scored = positions the network
+     scored.
+
+   | board | search | W | moves | moves/MD | time | estimate | net time | layers | scored | calls |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | 9x9 | plain | 100 | 518 | 1.415 | 5.4 s | 5.0 s | 5.1 s | 517 | 142,426 | 495 x 384 (9.7 ms), 18 x 256 |
+   | 9x9 | plain | 1000 | 494 | 1.350 | 29.8 s | 27.4 s | 26.3 s | 493 | 1,341,300 | 667 x 1408 (26.1 ms), 299 x 1536 (27.4 ms) |
+   | 9x9 | fast | 200 | 488 | 1.333 | 6.5 s | 6.4 s | 6.0 s | 487 | 115,923 | 483 x q256 (12.2 ms) |
+   | 9x9 | fast | 1750 | 486 | 1.328 | 32.8 s | 32.6 s | 28.2 s | 485 | 1,005,529 | 957 x q1152 (28.8 ms) |
+   | 9x9 | fast | 1000 | 492 | 1.344 | 18.2 s | 18.4 s | 15.8 s | 491 | 582,529 | 484 x q1280 (31.7 ms) |
+   | 6x6 | plain | 1000 | 196 | 1.307 | 6.2 s | 5.3 s | 5.4 s | 195 | 466,413 | 112 x 2560 (28.0 ms), 61 x 2432, 15 x 2688 |
+   | 6x6 | fast | 1750 | 196 | 1.307 | 7.6 s | 8.6 s | 6.3 s | 195 | 396,624 | 188 x q2176 (32.6 ms) |
+   | 6x6, CPU | fast | 200 | 202 | 1.347 | 29.2 s | 33.9 s | 29.1 s | 201 | 47,329 | 196 x q240 (147 ms) |
+   | 6x6, CPU | plain | 100 | 204 | 1.360 | 28.5 s | 26.5 s | 28.4 s | 203 | 50,150 | ~200 calls of 231-276 (~143 ms) |
+
+   (Calls: count x batch, with the mean time per call; q = the move-head network; a few small calls at the start are left
+   out.) The plain rows repeat item 36's v28_joint moves exactly (518 / 494 / 196) and its times within 0.9 s.
+   - CPU rows: Chrome with WebGPU off. `--disable-features=WebGPU` alone (twice, once also with
+     `--disable-blink-features=WebGPU` and without `--enable-unsafe-webgpu`) still gave WebGPU on the RX 9070 XT. Those
+     two extra GPU sessions gave the same moves, with times 2.5 / 2.6 s fast W=200 and 1.5 / 1.6 s plain W=100.
+     `--disable-gpu` worked: the page fell back to "CPU (WebAssembly)" (single-threaded, no COOP/COEP), and both searches
+     solved with the same moves as on the GPU.
+   - Every solution was replayed in the page and again outside it (`replay.py`): 13 solutions (the 9 above plus the two
+     extra GPU sessions), 0 bad.
+   Ratios (the page's seconds):
+   - Fast W=1750 / plain W=1000 (the presets assume about 1.0): 9x9 1.10x (32.8 / 29.8 s), 6x6 1.23x (7.6 / 6.2 s). The 9x9
+     one is under the job's 1.25x flag. The presets are unchanged (Claude's call).
+   - Fast W=1000 / plain W=1000 at 9x9 (the speed-up per width): 0.61x, with 0.43x the positions scored.
+   Reading:
+   - In the page the move-head network costs about 1.35x the plain network per position on WebGPU:
+     - 9x9: q1280 24.8 us per position against plain 1408 18.5 us;
+     - 6x6: q2176 15.0 against plain 2560 10.9 us;
+     - net time per scored position 27.1 against 19.6 us at 9x9.
+   - That cost covers the head, the int64 window inputs and their gathers; in PyTorch the head is about 0.2 of the
+     network's cost per position (item 40). So the 2.3x fewer positions buy only 1.6x less time at equal width.
+   - On the CPU the head costs about 8% per position (q240 0.61 ms against ~0.57 ms per position).
+   - At small widths on the GPU, call latency dominates: the 6x6 fast W=200 extra sessions took 1.6x the plain W=100 time
+     (q256 11.5 ms against plain 256 6.8 ms).
+   - One board per size says nothing about which search is shorter (9x9: fast W=1750 486, plain W=1000 494; 6x6 196 both).
+     The dev-board numbers are item 43's.
+   Elapsed 20:00-20:09.

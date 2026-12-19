@@ -3,6 +3,10 @@
 // dedup within a layer and against the last 32 layers, a K-move "endings" table (backward BFS from solved), solution
 // replay. Runs in the browser and in Node: the network is passed in as `score(features, count, n) -> Promise<Float32Array>`
 // returning the network's summed excess for each position (the solver adds Manhattan distance).
+// Prefilter (beam_gpu.py --prefilter A --proxy head, EXPERIMENTS.md items 33, 38): with a network that has a move head,
+// `scoreQ(features, w1, w2, count, n) -> Promise<{excess, q}>` (q: 4 per position, the head's predicted change of the
+// excess for moves U D L R; w1 / w2: windowIndices), each child gets the proxy parent score + its change in Manhattan
+// distance + the parent's q for the move, and only the best ceil(A x W) children by proxy are scored by the network.
 //
 // Conventions as in the repo: goal = 1..n*n-1 row-major, blank (0) bottom-right; move letters are the direction
 // the TILE moves (U D L R).
@@ -108,6 +112,22 @@ export function features(cells, count, n, out) {
   return { x, md };
 }
 
+// The move head's window indices (web/export_onnx_q.py): for each position's blank z, the flat indices of the cells within
+// 1 (w1, 9 per position) and 2 (w2, 25 per position) of it in the map padded by 2 cells, row by row.
+export const QPAD = 2;
+export function windowIndices(zs, count, n, w1, w2) {
+  const m = n + 2 * QPAD;
+  for (let p = 0; p < count; p++) {
+    const zr = Math.floor(zs[p] / n) + QPAD, zc = (zs[p] % n) + QPAD;
+    let j1 = p * 9, j2 = p * 25;
+    for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+      const v = (zr + dr) * m + zc + dc;
+      w2[j2++] = v;
+      if (Math.abs(dr) <= 1 && Math.abs(dc) <= 1) w1[j1++] = v;
+    }
+  }
+}
+
 // ---------- hashing: two 32-bit Zobrist halves, each a sum mod 2^32 (additive, as in beam_gpu.py; an XOR hash's
 // collisions can be built by linear algebra), combined into a 53-bit key. Keys only prune: every ending hit is
 // checked by replaying it, and every returned solution is replayed. ----------
@@ -132,10 +152,11 @@ const hmove = (h, A, z, to, t, N) => (h - A[z * N] - A[to * N + t] + A[z * N + t
 
 // ---------- solver ----------
 export class Solver {
-  constructor(n, score, { K = 12, seenLayers = 32, chunk = 4096 } = {}) {
+  constructor(n, score, { K = 12, seenLayers = 32, chunk = 4096, scoreQ = null } = {}) {
     if (!(Number.isInteger(n) && n >= 2)) throw new Error("board size must be at least 2");
     if (!(Number.isInteger(chunk) && chunk >= 1)) throw new Error("chunk must be a positive integer");
     this.n = n; this.N = n * n; this.score = score; this.seenLayers = seenLayers; this.chunk = chunk;
+    this.scoreQ = scoreQ;
     this.Cells = this.N <= 256 ? Uint8Array : Uint16Array;
     this.Z = makeZobrist(this.N, 12345 + n);
     this.buildEndings(K);
@@ -212,11 +233,37 @@ export class Solver {
     return out;
   }
 
-  // Solve one board. opts: W (beam width), cap (max depth; default 3*MD+50), onProgress({depth, best, elapsed}),
-  // signal (AbortSignal). Returns {moves, depth} or null if no solution within the cap.
-  async solve(board, { W = 1000, cap, onProgress, signal } = {}) {
+  // Network calls for `cnt` positions in `cells` (blanks in zs): {s: score = MD + excess, q (4 per position) or null}.
+  async scoreMany(cells, zs, cnt, withQ, fbuf, wbuf, signal, timing) {
+    const n = this.n, N = this.N, s = new Float32Array(cnt), q = withQ ? new Float32Array(4 * cnt) : null;
+    const calls = Math.ceil(cnt / this.chunk), per = Math.ceil(cnt / calls);
+    for (let i = 0; i < cnt; i += per) {
+      const c = Math.min(per, cnt - i);
+      const { x, md } = features(cells.subarray(i * N, (i + c) * N), c, n, fbuf);
+      const xs = x.subarray(0, c * N_FEATURES * N);
+      const tn = performance.now();
+      let ex;
+      if (withQ) {
+        windowIndices(zs.subarray(i, i + c), c, n, wbuf.w1, wbuf.w2);
+        const r = await this.scoreQ(xs, wbuf.w1.subarray(0, 9 * c), wbuf.w2.subarray(0, 25 * c), c, n);
+        ex = r.excess;
+        q.set(r.q.subarray(0, 4 * c), 4 * i);
+      } else ex = await this.score(xs, c, n);
+      timing.ms += performance.now() - tn;
+      if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+      for (let j = 0; j < c; j++) s[i + j] = md[j] + ex[j];
+    }
+    return { s, q };
+  }
+
+  // Solve one board. opts: W (beam width), cap (max depth; default 3*MD+50), prefilter (A; 0 = off, else needs scoreQ),
+  // onProgress({depth, best, elapsed}), signal (AbortSignal). Returns {moves, depth} or null if no solution within the cap.
+  async solve(board, { W = 1000, cap, prefilter = 0, onProgress, signal } = {}) {
     const n = this.n, N = this.N, { a, b: zb } = this.Z, Cells = this.Cells;
     if (!(Number.isInteger(W) && W >= 1)) throw new Error("beam width must be a positive integer");
+    if (!(prefilter >= 0)) throw new Error("prefilter must be 0 (off) or positive");
+    if (prefilter && !this.scoreQ) throw new Error("the prefilter needs a network with a move head (scoreQ)");
+    const A = prefilter ? Math.max(1, Math.ceil(prefilter * W - 1e-9)) : Infinity;
     const md0 = manhattan(board, n);
     cap = cap ?? 3 * md0 + 50;
     const t0 = Date.now();
@@ -239,16 +286,23 @@ export class Solver {
     const maxKids = 3 * W + 4;
     let kc = new Cells(maxKids * N), kz = new Int32Array(maxKids), kp = new Int32Array(maxKids),
       k1 = new Uint32Array(maxKids), k2 = new Uint32Array(maxKids), kpar = new Int32Array(maxKids),
-      kmv = new Uint8Array(maxKids), kkey = new Float64Array(maxKids);
+      kmv = new Uint8Array(maxKids), kkey = new Float64Array(maxKids), kpx = new Float32Array(maxKids);
     const fbuf = new Float32Array(this.chunk * N_FEATURES * N);
-    let netMs = 0, scored = 0, fullLayers = 0, fullScored = 0;   // for the page's time estimate: time waiting for the
+    const wbuf = prefilter ? { w1: new Int32Array(9 * this.chunk), w2: new Int32Array(25 * this.chunk) } : null;
+    const timing = { ms: 0 };
+    let scored = 0, fullLayers = 0, fullScored = 0;   // for the page's time estimate: time waiting for the
     // network, positions scored, and layers expanded from a full beam (W positions) with their positions scored
+    let pv = null, qv = null;   // prefilter: the kept positions' scores and move-head outputs
+    if (prefilter) {
+      const r = await this.scoreMany(cells, zs, 1, true, fbuf, wbuf, signal, timing);
+      pv = r.s; qv = r.q; scored += 1;
+    }
     for (let g = 0; ; g++) {
       if (g >= Math.min(bestLen - 1, cap)) break;
       if (signal?.aborted) throw new DOMException("aborted", "AbortError");
       const P = zs.length;
       // expand + dedup within the layer (first-generated copy wins) and against recent layers
-      const layerSeen = new Set();
+      const layerSeen = new Map();   // key -> child index (the prefilter keeps the lowest proxy of a state's copies)
       let m = 0;
       for (let p = 0; p < P; p++) {
         const z = zs[p], zr = Math.floor(z / n), zc = z % n, po = p * N;
@@ -260,15 +314,22 @@ export class Solver {
           const t = cells[po + to];
           const n1 = hmove(h1s[p], a, z, to, t, N), n2 = hmove(h2s[p], zb, z, to, t, N);
           const kk = key(n1, n2);
-          if (layerSeen.has(kk)) continue;
+          let px = 0;
+          if (prefilter) {   // tile t moves from `to` into the blank at z
+            const gr = Math.floor((t - 1) / n), gc = (t - 1) % n;
+            const dmd = Math.abs(gr - zr) + Math.abs(gc - zc) - Math.abs(gr - rr) - Math.abs(gc - cc);
+            px = pv[p] + dmd + qv[4 * p + k];
+          }
+          const dup = layerSeen.get(kk);
+          if (dup !== undefined) { if (prefilter && px < kpx[dup]) kpx[dup] = px; continue; }
           let old = false;
           for (const s of recent) if (s.has(kk)) { old = true; break; }
           if (old) continue;
-          layerSeen.add(kk);
+          layerSeen.set(kk, m);
           const o = m * N;
           kc.set(cells.subarray(po, po + N), o);
           kc[o + z] = t; kc[o + to] = 0;
-          kz[m] = to; kp[m] = z; k1[m] = n1; k2[m] = n2; kpar[m] = p; kmv[m] = k; kkey[m] = kk;
+          kz[m] = to; kp[m] = z; k1[m] = n1; k2[m] = n2; kpar[m] = p; kmv[m] = k; kkey[m] = kk; kpx[m] = px;
           m++;
         }
       }
@@ -283,43 +344,50 @@ export class Solver {
         bestLen = g + 1 + tail.length;
         best = { depth: g + 1, par: kpar[i], mv: kmv[i], tail };
       }
-      // score (network excess + Manhattan) and keep the best W, ties by key
-      // network calls of at most `chunk` positions, the layer split evenly between them (3000 positions with
-      // chunk 1536 -> 2 calls of 1500, not 1536 + 1464)
-      const s = new Float32Array(m);
-      const calls = Math.ceil(m / this.chunk), per = Math.ceil(m / calls);
-      for (let i = 0; i < m; i += per) {
-        const cnt = Math.min(per, m - i);
-        const view = kc.subarray(i * N, (i + cnt) * N);
-        const { x, md } = features(view, cnt, n, fbuf);
-        const tn = performance.now();
-        const ex = await this.score(x.subarray(0, cnt * N_FEATURES * N), cnt, n);
-        netMs += performance.now() - tn;
-        if (signal?.aborted) throw new DOMException("aborted", "AbortError");
-        for (let j = 0; j < cnt; j++) s[i + j] = md[j] + ex[j];
+      // prefilter: only the best A children by proxy (ties by key) are scored
+      let sel = null, ms = m;
+      if (prefilter && m > A) {
+        const po = new Int32Array(m);
+        for (let i = 0; i < m; i++) po[i] = i;
+        po.sort((u, v) => (kpx[u] - kpx[v]) || (kkey[u] - kkey[v]));
+        sel = po.subarray(0, A);
+        ms = A;
       }
-      scored += m;
-      if (P === W) { fullLayers++; fullScored += m; }
-      const ord = new Int32Array(m);
-      for (let i = 0; i < m; i++) ord[i] = i;
-      ord.sort((u, v) => (s[u] - s[v]) || (kkey[u] - kkey[v]));
-      const keep = Math.min(W, m);
+      // the positions to score, contiguous (all children, or the prefilter's choice)
+      let scells = kc, sz = kz;
+      if (sel) {
+        scells = new Cells(ms * N); sz = new Int32Array(ms);
+        for (let j = 0; j < ms; j++) { const i = sel[j]; scells.set(kc.subarray(i * N, (i + 1) * N), j * N); sz[j] = kz[i]; }
+      }
+      // score (network excess + Manhattan) and keep the best W, ties by key; network calls of at most `chunk`
+      // positions, split evenly (3000 positions with chunk 1536 -> 2 calls of 1500, not 1536 + 1464)
+      const { s: ss, q: qs } = await this.scoreMany(scells, sz, ms, !!prefilter, fbuf, wbuf, signal, timing);
+      const idx = j => (sel ? sel[j] : j);    // scored position j -> child index
+      scored += ms;
+      if (P === W) { fullLayers++; fullScored += ms; }
+      const ord = new Int32Array(ms);
+      for (let j = 0; j < ms; j++) ord[j] = j;
+      ord.sort((u, v) => (ss[u] - ss[v]) || (kkey[idx(u)] - kkey[idx(v)]));
+      const keep = Math.min(W, ms);
       const nc = new Cells(keep * N), nz = new Int32Array(keep), np = new Int32Array(keep),
         n1 = new Uint32Array(keep), n2 = new Uint32Array(keep), par = new Int32Array(keep), mv = new Uint8Array(keep);
       const rs = new Set();
+      const npv = prefilter ? new Float32Array(keep) : null, nqv = prefilter ? new Float32Array(4 * keep) : null;
       for (let j = 0; j < keep; j++) {
-        const i = ord[j];
+        const i = idx(ord[j]);
         nc.set(kc.subarray(i * N, (i + 1) * N), j * N);
         nz[j] = kz[i]; np[j] = kp[i]; n1[j] = k1[i]; n2[j] = k2[i]; par[j] = kpar[i]; mv[j] = kmv[i];
         rs.add(kkey[i]);
+        if (prefilter) { npv[j] = ss[ord[j]]; nqv.set(qs.subarray(4 * ord[j], 4 * ord[j] + 4), 4 * j); }
       }
+      if (prefilter) { pv = npv; qv = nqv; }
       layers.push({ par, mv });
       cells = nc; zs = nz; prevs = np; h1s = n1; h2s = n2;
       recent.push(rs);
       if (recent.length > this.seenLayers) recent.shift();
       if (onProgress) onProgress({ depth: g + 1, best: bestLen, elapsed: (Date.now() - t0) / 1000, md: md0 });
     }
-    this.lastStats = { layers: layers.length, scored, fullLayers, fullScored, netSeconds: netMs / 1000, seconds: (Date.now() - t0) / 1000 };
+    this.lastStats = { layers: layers.length, scored, fullLayers, fullScored, netSeconds: timing.ms / 1000, seconds: (Date.now() - t0) / 1000 };
     if (!best) return null;
     const tail = best.tail;
     let prefix = "";
@@ -333,6 +401,6 @@ export class Solver {
     const end = replay(board, n, moves);
     if (!end || !isGoal(end)) throw new Error("internal error: solution does not replay");
     return { moves, length: moves.length, md: md0, seconds: (Date.now() - t0) / 1000,
-      layers: layers.length, scored, fullLayers, fullScored, netSeconds: netMs / 1000 };
+      layers: layers.length, scored, fullLayers, fullScored, netSeconds: timing.ms / 1000 };
   }
 }

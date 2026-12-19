@@ -80,6 +80,11 @@
         <input id="customW" type="number" min="10" max="64000" step="10" placeholder="width"> <span class="device" id="customEst"></span>
       </div>
     </div>
+    <div class="row hidden" id="fastRow">
+      <label style="display:flex;gap:8px;align-items:center;margin:0;font-weight:400"><input type="checkbox" id="fast" checked>
+        Fast search: the network also predicts which moves look best, so it scores fewer positions and the same time buys a
+        wider beam</label>
+    </div>
     <div class="row">
       <button class="go" id="solve" disabled>Solve</button>
       <button class="ghost hidden" id="cancel">Cancel</button>
@@ -131,10 +136,23 @@
 import { parseBoard, isSolvable, manhattan, replay, isGoal, LET } from "./solver.mjs";
 
 const $ = id => document.getElementById(id);
-const PRESETS = [100, 300, 1000, 4000];
-let W = 300, ready = false, parsed = null, running = false;
-const costs = {}, benching = new Set();   // per board size: the worker's cost model (see bench() in worker.js)
-window.__costs = costs;
+// Width presets. The fast search (move-head prefilter, EXPERIMENTS.md item 38) scores about 1.2 x W positions per layer
+// instead of about 2.7 x W, so its presets are wider: about 1.75x, item 38's equal-time factor on the RX 9070 XT.
+const PRESETS_PLAIN = [100, 300, 1000, 4000], PRESETS_FAST = [200, 500, 1750, 7000], PREFILTER = 1.2;
+let PRESETS = PRESETS_PLAIN;
+let W = 300, ready = false, parsed = null, running = false, fastOK = false;
+const fastOn = () => fastOK && $("fast").checked !== false;
+const mode = () => (fastOn() ? "fast" : "plain");
+const allCosts = { plain: {}, fast: {} }, benching = new Set();   // per mode and board size: the worker's cost model
+let costs = allCosts.plain;
+window.__costs = allCosts;
+function setMode() {
+  const i = PRESETS.indexOf(W);
+  PRESETS = fastOn() ? PRESETS_FAST : PRESETS_PLAIN;
+  costs = allCosts[mode()];
+  if (i >= 0 && !$("customW").value) W = PRESETS[i];
+  requestBench(); renderWidths();
+}
 const worker = new Worker("worker.js", { type: "module" });
 
 function estSeconds(w, md, n) {
@@ -146,11 +164,11 @@ function estSeconds(w, md, n) {
 window.__estimate = () => parsed ? estSeconds(W, manhattan(parsed.board, parsed.n), parsed.n) : null;
 function requestBench() {
   if (!ready || !parsed) return;
-  const n = parsed.n, have = costs[n] ??= {};
-  const Ws = [...new Set([...PRESETS, W])].filter(w => have[w] === undefined && !benching.has(`${n}:${w}`));
+  const n = parsed.n, have = costs[n] ??= {}, md = mode();
+  const Ws = [...new Set([...PRESETS, W])].filter(w => have[w] === undefined && !benching.has(`${md}:${n}:${w}`));
   if (!Ws.length) return;
-  for (const w of Ws) benching.add(`${n}:${w}`);
-  worker.postMessage({ type: "bench", n, Ws });
+  for (const w of Ws) benching.add(`${md}:${n}:${w}`);
+  worker.postMessage({ type: "bench", n, Ws, prefilter: fastOn() ? PREFILTER : 0 });
 }
 const fmt = s => s == null ? "" : s < 1 ? "<1 s" : s < 90 ? `~${Math.round(s)} s` : `~${Math.round(s / 60)} min`;
 
@@ -199,11 +217,15 @@ function updateButton() { $("solve").disabled = !parsed || running || !ready; }
 worker.onmessage = ({ data }) => {
   if (data.type === "ready") {
     ready = true;
+    fastOK = !!data.fast;
+    if (fastOK) { $("fastRow").classList.remove("hidden"); W = PRESETS_FAST[PRESETS_PLAIN.indexOf(W)] ?? W; }
+    PRESETS = fastOn() ? PRESETS_FAST : PRESETS_PLAIN; costs = allCosts[mode()];
     $("device").textContent = `(running on ${data.backend}${data.adapter ? ": " + data.adapter : ""})`;
     requestBench(); updateButton();
   } else if (data.type === "bench") {
-    Object.assign(costs[data.n] ??= {}, data.layerMs);
-    for (const w in data.layerMs) benching.delete(`${data.n}:${w}`);
+    const md = data.prefilter ? "fast" : "plain";
+    Object.assign(allCosts[md][data.n] ??= {}, data.layerMs);
+    for (const w in data.layerMs) benching.delete(`${md}:${data.n}:${w}`);
     window.__benchInfo = data; renderWidths();
   }
   else if (data.type === "progress") {
@@ -214,7 +236,7 @@ worker.onmessage = ({ data }) => {
   else if (data.type === "cancelled") { if (running) { stop(); $("runmsg").textContent = "Cancelled."; } }
   else if (data.type === "error") {
     if (data.for === "bench") {   // the time estimate failed; a queued or running solve carries on
-      for (const k of [...benching]) if (k.startsWith(`${data.n}:`)) benching.delete(k);
+      for (const k of [...benching]) if (k.split(":")[1] === String(data.n)) benching.delete(k);
       console.warn("time estimate failed:", data.message);
       return;
     }
@@ -237,9 +259,9 @@ $("solve").onclick = () => {
   $("cancel").classList.remove("hidden"); $("bar").classList.remove("hidden");
   $("bar").firstElementChild.style.width = "0";
   $("runmsg").className = "msg"; $("runmsg").textContent = "Starting…";
-  solving = { ...parsed, W };
+  solving = { ...parsed, W, prefilter: fastOn() ? PREFILTER : 0 };
   $("scr").readOnly = true;   // the scramble stays as solved until the result is shown
-  worker.postMessage({ type: "solve", n: parsed.n, board: parsed.board, W });
+  worker.postMessage({ type: "solve", n: parsed.n, board: parsed.board, W, prefilter: solving.prefilter });
 };
 let solving = null;
 $("cancel").onclick = () => worker.postMessage({ type: "cancel" });
@@ -250,7 +272,9 @@ function stop() {
 
 function finish(r, usedW) {
   stop();
-  window.__lastSolve = r && { ...r, moves: undefined, W: usedW, estimate: estSeconds(usedW, r.md, solving.n) };
+  window.__lastSolve = r && { ...r, moves: undefined, W: usedW, prefilter: solving.prefilter,
+    estimate: (solving.prefilter ? allCosts.fast : allCosts.plain)[solving.n]?.[usedW] !== undefined
+      ? 1.35 * r.md * (solving.prefilter ? allCosts.fast : allCosts.plain)[solving.n][usedW] / 1000 : null };
   if (!r) { $("runmsg").className = "msg bad"; $("runmsg").textContent = "No solution found within the depth limit; try a wider beam."; return; }
   if (!parsed || parsed.n !== solving.n || parsed.board.some((v, i) => v !== solving.board[i])) {
     $("runmsg").className = "msg bad"; $("runmsg").textContent = "The scramble changed during the search; press Solve again.";
@@ -262,7 +286,7 @@ function finish(r, usedW) {
   $("sLen").textContent = r.length; $("sMd").textContent = r.md;
   $("sRatio").textContent = r.md ? (r.length / r.md).toFixed(3) : "–";
   $("sTime").textContent = r.seconds < 10 ? r.seconds.toFixed(1) + " s" : Math.round(r.seconds) + " s";
-  $("sW").textContent = usedW;
+  $("sW").textContent = usedW + (solving.prefilter ? ", fast" : "");
   $("sol").textContent = r.moves || "(already solved)";
   $("result").classList.remove("hidden");
   setupViewer(solving, r.moves);
@@ -311,6 +335,7 @@ $("play").onclick = () => {
   timer = setInterval(() => { if (V.i >= V.states.length - 1) pause(); else draw(V.i + 1); }, +$("speed").value);
 };
 $("speed").onchange = () => { if (timer) { pause(); $("play").click(); } };
+$("fast").onchange = () => { if (!running) setMode(); else $("fast").checked = !$("fast").checked; };
 renderWidths();
 </script>
 </body>

@@ -3973,3 +3973,57 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    replayed in the page and outside it). That is still 1.10x plain W=1000's 29.8 s: 1.2 x 1500 = 1,800 positions per layer
    are still 2 network calls (q1024, 29.0 ms each, against q1152, 28.8 ms, at W=1750), so the narrower width saved no time
    at 9x9.
+
+46. Report-only evaluation of the default search (Dec 18 2026; job 034; approved by Hayden in the claude.ai chat (Dec 18,
+   9:12 PM); no training, selection or code change; code at 1c35441; files `train/data/final46_*`: runner `final46_run.sh`
+   (item 37's `final37_run.sh` with the default search), report `final46_report.py` (item 37's method), output
+   `final46_report.out` (local)). Same held-out sets as item 37: ALL boards of the DeepCubeA test splits (5x5-8x8) and
+   `report_10x10.txt`. Search: v28h `--amp --blend 0 --K 12 --retry 0 --prefilter 1.2 --proxy head --tuned --chunk 4096
+   --warmup`, `--batch auto` (items 38, 40, 43), no MIOPEN_* variable set. Widths fixed by the job before any run: item 43's
+   widths at the plain-W=2500 budget x 1.6 (rounded to 50) for item 37's W=4000 row, and 8x8 x 6.4 for its W=16000 row:
+   4,800 / 6,550 / 9,450 / 10,100 / 11,450 (5x5 / 6x6 / 7x7 / 8x8 / 10x10) and 40,300 (8x8). Run once, every result kept,
+   nothing chosen from them. Every board solved and 0 retried in every run; total wall 7,415 s (21:14-23:18). Every solution
+   (ours, item 37's v28_joint, Daanbe's net, item 7's baseline and DeepCubeA's published ones) replayed by `final46_report.py`
+   (compare.replay); ours again by summarize.replay (1,528 / 1,528 valid, same summed moves). Item 37's numbers, replayed
+   again, match item 37 exactly.
+   Time = wall s/board as item 37 (start-up and here the untimed warm-up board included); ratio = ours / item 37's
+   v28_joint row on the same set; in brackets our timed batches alone.
+   | Size | boards | DeepCubeA published: mean, moves/MD | default search: W, solved, mean, moves/MD, s/board | v28_joint plain (item 37): mean, moves/MD, s/board | time ratio |
+   |---|---|---|---|---|---|
+   | 5x5 | 250 | 101.83, 1.3430 | 4800: 250/250, 102.29, 1.3491, 0.46 (0.41) | W=4000: 102.32, 1.3495, 0.50 | 0.909 |
+   | 6x6 | 262 | 176.60, 1.2982 | 6550: 262/262, 177.71, 1.3063, 1.04 (1.00) | W=4000: 178.00, 1.3085, 1.11 | 0.935 |
+   | 7x7 | 270 | 283.56, 1.3076 | 9450: 270/270, 279.65, 1.2896, 2.62 (2.58) | W=4000: 280.86, 1.2952, 2.71 | 0.966 |
+   | 8x8 | 232 | 425.74, 1.2904 | 10100: 232/232, 422.12, 1.2794, 4.88 (4.83) | W=4000: 424.52, 1.2867, 5.08 | 0.960 |
+   | 10x10 report | 50 | (none) | 11450: 50/50, 824.38, 1.2718, 16.12 (15.73) | W=4000: 829.98, 1.2804, 16.36 | 0.985 |
+   | 8x8, W=16000 budget | 232 | 425.74, 1.2904 | 40300: 232/232, 419.15, 1.2704, 18.90 (18.84) | W=16000: 420.91, 1.2757, 19.65 | 0.962 |
+   No time ratio is above 1.10 (largest 0.985, 10x10), so every comparison with item 37 is at equal time or less.
+   Shorter / equal / longer (change in summed moves):
+   | Comparison | 5x5 | 6x6 | 7x7 | 8x8 | 10x10 |
+   |---|---|---|---|---|---|
+   | default vs DeepCubeA | 0 / 194 / 56 (+0.46%) | 20 / 107 / 135 (+0.63%) | 196 / 43 / 31 (-1.38%) | 164 / 26 / 42 (-0.85%) | |
+   | default vs v28_joint W=4000 (item 37) | 5 / 243 / 2 (-0.02%) | 41 / 211 / 10 (-0.16%) | 117 / 140 / 13 (-0.43%) | 141 / 62 / 29 (-0.56%) | 35 / 7 / 8 (-0.67%) |
+   | default vs baseline W=10000 (item 7) | | | | | 49 / 0 / 0 (-19.68%, 49 boards) |
+   | default W=40300 vs DeepCubeA | | | | 198 / 19 / 15 (-1.55%) | |
+   | default W=40300 vs v28_joint W=16000 (item 37) | | | | 126 / 79 / 27 (-0.42%) | |
+   | default W=40300 vs default W=10100 | | | | 161 / 57 / 14 (-0.70%) | |
+   | default W=10100 vs Daanbe W=1000 (4.9 vs 12.6 s/board) | | | | 165 / 27 / 40 (-0.88%) | |
+   | default W=10100 vs Daanbe W=4000 (4.9 vs 49.0 s/board) | | | | 84 / 45 / 103 (+0.08%) | |
+   | default W=40300 vs Daanbe W=1000 | | | | 200 / 18 / 14 (-1.58%) | |
+   | default W=40300 vs Daanbe W=4000 (18.9 vs 49.0 s/board) | | | | 143 / 44 / 45 (-0.63%) | |
+   (Daanbe's net in our beam: item 15's runs, times as measured then. 10x10: ours on the baseline's 49 solved boards 823.59,
+   1.2719.) Positions scored per board, ours / item 37's: 0.62 / 0.78 / 1.08 / 1.12 / 1.22x (5x5 ... 10x10), 1.12x at the
+   16000 budget.
+   Reading:
+   - At item 37's time or less, the default search is shorter than v28_joint's plain beam at every size: -0.02 / -0.16 /
+     -0.43 / -0.56% (5x5-8x8), -0.67% on report_10x10, -0.42% at 8x8's 16000 budget. That is the pattern of item 43's dev
+     confirm at L=2500 (-0.11 / -0.17 / -0.62 / -0.53 / -0.88% at the same sizes): little at 5x5/6x6, about half a percent
+     from 7x7 up.
+   - Against DeepCubeA's published solutions: +0.46 / +0.63 / -1.38 / -0.85% (item 37: +0.48 / +0.79 / -0.95 / -0.29%), and
+     -1.55% at 8x8's 16000 budget (item 37 -1.13%). 5x5 and 6x6 are still longer than DeepCubeA's.
+   - At 8x8, W=10100 is level with Daanbe's net at W=4000 (+0.08%) at 0.10x its time, and the 16000 budget is 0.63% shorter
+     than it at 0.39x.
+   - Item 37 ran older code (724fe4f). Item 40 measured the plain beam at 0.971x after v30, so against a rerun of today's
+     plain beam these ratios would be about 3% higher (an estimate, not measured): still at most about 1.01.
+   - One run on boards used once per adopted search; nothing is tuned or selected on them. The kernels are tuned for this
+     PC. README results: one row added.
+   Elapsed: searches 21:14-23:18 (2 h 04 min; expected 2 h 10 min).

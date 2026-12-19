@@ -19,6 +19,7 @@ against DeepCubeA's published solutions on the same boards.
 | DeepCubeA (published solutions) | 1.343 | 1.298 | 1.308 | 1.290 | none available |
 | **Ours (v28_joint), beam width 4000** | **1.349** (+0.5%), 0.5 s | **1.308** (+0.8%), 1.1 s | **1.295** (-1.0%), 2.7 s | **1.287** (-0.3%), 5.1 s | **1.280**, 16 s |
 | Ours (v28_joint), beam width 16000 | | | | **1.276** (-1.1%), 20 s | |
+| Ours: default search (v28h, prefilter, per-size widths), same time as width 4000 | **1.349** (+0.5%), 0.5 s | **1.306** (+0.6%), 1.0 s | **1.290** (-1.4%), 2.6 s | **1.279** (-0.8%), 4.9 s; same time as width 16000: **1.270** (-1.5%), 19 s | **1.272**, 16 s |
 | DeepCubeA's network in our beam, width 4000 | 1.343 (+0.0%), 1.8 s | 1.303 (+0.4%), 4.0 s | 1.322 (+1.1%), 8.3 s | | no model |
 | Daanbe's 8x8 DeepCubeA network in our beam, width 1000 / 4000 | | | | 1.291 (+0.0%), 13 s / 1.278 (-0.9%), 49 s | no model |
 | Classical beam baseline, width 10000 | | | | | 1.583 (49/50 solved) |
@@ -28,8 +29,9 @@ Times are per board on one AMD Radeon RX 9070 XT (PyTorch, ROCm, Windows), sever
 * **5x5-8x8:** the held-out quarter of dph's public DeepCubeA solve sheet (see External reference data). At 8x8,
   width 16000 is shorter than DeepCubeA's published solution on 181 of 232 boards.
 * **10x10:** 50 fresh boards; 19.1% shorter than the classical baseline on every board both solved.
-* These numbers use the plain beam. The faster default search below is about 0.5% shorter again at equal time (dev
-  boards); the report sets are rerun only when a new network is adopted.
+* The default search row: the default search below, with widths 4,800 / 6,550 / 9,450 / 10,100 / 11,450 (40,300 for
+  8x8 at width 16000's time), took 0.91-0.99x the plain rows' time (EXPERIMENTS.md item 46). The other "Ours" rows use
+  the plain beam.
 * Default search, 30 random 10x10 boards: W=128000 gives 1.255 moves/MD (95% interval 1.247-1.264), about 3 min/board
   (item 44).
 * Progress, same boards and width: v10 → v28_joint went from 1.354 to 1.287 at 8x8 and 1.385 to 1.280 at 10x10.

@@ -30,6 +30,8 @@ Times are per board on one AMD Radeon RX 9070 XT (PyTorch, ROCm, Windows), sever
 * **10x10:** 50 fresh boards; 19.1% shorter than the classical baseline on every board both solved.
 * These numbers use the plain beam. The faster default search below is about 0.5% shorter again at equal time (dev
   boards); the report sets are rerun only when a new network is adopted.
+* Default search, 30 random 10x10 boards: W=128000 gives 1.255 moves/MD (95% interval 1.247-1.264), about 3 min/board
+  (item 44).
 * Progress, same boards and width: v10 → v28_joint went from 1.354 to 1.287 at 8x8 and 1.385 to 1.280 at 10x10.
   Every version, with its numbers and every negative result: [`EXPERIMENTS.md`](EXPERIMENTS.md).
 

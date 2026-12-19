@@ -3831,3 +3831,65 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    Elapsed: job 027 03:50-07:37, 3 h 47 min (merge and tests about 20 min; fit 04:10-05:24; confirm 05:24-07:35). Test note: step 0's
    `train/v24_test.py` failed on its timeout assertion in about half of the runs (item 40's clock flake); every other test
    passed.
+
+44. Wide search, 30 random 10x10 boards (report only) (Dec 18 2026; job 031; approved by Hayden in the claude.ai chat; no
+   gate, and nothing is chosen from these boards now or later; files `train/data/wide10/` (local) with `REPORT.md`,
+   `run.sh`, `report.py`).
+   Why. The ~1.245 moves/MD at W=128,000 quoted so far came from Hayden's five scrambles only. This measures the default
+   search (item 43) on 30 fresh random 10x10 boards.
+   - Boards: `build/Release/gen_data.exe boards 10 30 8510000000000 train/data/wide10/boards_10.txt` (seed prefix 85, new).
+     30 distinct boards, none in any of the 357 other `*.txt` files under `train/data/`. MD 608-701, mean 653.2.
+   - Search: `beam_gpu.py train/data/wide10/boards_10.txt train/data/wide10/w<W>.csv --model train/models/v28h.pt --amp
+     --blend 0 --K 12 --retry 0 --prefilter 1.2 --proxy head --tuned --chunk 4096 --warmup --device cuda --W <W>`.
+     W=2850 and 7150 (the 10x10 widths at the plain W=1000 / 2500 budgets) used `--batch 10`; W=32000 and 128000 used
+     `--batch 1`.
+   - Every run solved 30/30, with no out-of-memory error. summarize.replay found every solution valid and the `gen_data
+     path` check agrees for all four runs.
+   - moves/MD is total moves / total MD. The interval comes from 5,000 bootstrap draws over boards. s/board covers the
+     timed batches (the warm-up excluded); wall time per board including start-up is 5.2 / 10.6 / 50.3 / 176.2 s.
+   | Width | Solved | moves/MD (total) | 95% interval | per-board mean ± SD | mean moves | s/board |
+   |---|---|---|---|---|---|---|
+   | 2850 | 30/30 | 1.2873 | 1.2776-1.2972 | 1.2875 ± 0.0269 | 840.90 | 4.6 |
+   | 7150 | 30/30 | 1.2766 | 1.2676-1.2854 | 1.2768 ± 0.0252 | 833.90 | 10.0 |
+   | 32000 | 30/30 | 1.2650 | 1.2564-1.2735 | 1.2653 ± 0.0241 | 826.37 | 49.7 |
+   | 128000 | 30/30 | 1.2554 | 1.2470-1.2639 | 1.2556 ± 0.0237 | 820.10 | 175.6 |
+   Per board, moves at each width:
+   | Board | MD | W=2850 | W=7150 | W=32000 | W=128000 |
+   |---|---|---|---|---|---|
+   | 0 | 643 | 827 | 809 | 809 | 795 |
+   | 1 | 672 | 882 | 886 | 876 | 872 |
+   | 2 | 656 | 866 | 856 | 848 | 832 |
+   | 3 | 663 | 837 | 835 | 829 | 815 |
+   | 4 | 627 | 805 | 807 | 793 | 795 |
+   | 5 | 628 | 822 | 826 | 808 | 800 |
+   | 6 | 608 | 786 | 780 | 784 | 772 |
+   | 7 | 624 | 824 | 824 | 816 | 804 |
+   | 8 | 655 | 835 | 819 | 805 | 805 |
+   | 9 | 628 | 826 | 802 | 796 | 796 |
+   | 10 | 673 | 843 | 841 | 837 | 833 |
+   | 11 | 677 | 881 | 879 | 859 | 853 |
+   | 12 | 623 | 809 | 805 | 791 | 793 |
+   | 13 | 661 | 859 | 849 | 833 | 835 |
+   | 14 | 661 | 855 | 855 | 841 | 841 |
+   | 15 | 660 | 836 | 826 | 822 | 818 |
+   | 16 | 664 | 850 | 846 | 840 | 832 |
+   | 17 | 676 | 858 | 846 | 838 | 832 |
+   | 18 | 661 | 827 | 821 | 809 | 803 |
+   | 19 | 701 | 873 | 871 | 869 | 867 |
+   | 20 | 659 | 863 | 847 | 857 | 853 |
+   | 21 | 674 | 848 | 854 | 834 | 832 |
+   | 22 | 687 | 897 | 893 | 875 | 873 |
+   | 23 | 613 | 779 | 767 | 767 | 759 |
+   | 24 | 641 | 843 | 829 | 835 | 819 |
+   | 25 | 666 | 904 | 864 | 862 | 854 |
+   | 26 | 631 | 813 | 817 | 805 | 795 |
+   | 27 | 692 | 864 | 854 | 858 | 846 |
+   | 28 | 643 | 827 | 827 | 817 | 815 |
+   | 29 | 630 | 788 | 782 | 778 | 764 |
+   Reading:
+   - Width still pays all the way. From 2850 to 128000 the total falls 2.5% (840.9 -> 820.1 moves per board). The three
+     steps are -0.83% (2850 -> 7150), -0.90% (-> 32000) and -0.76% (-> 128000).
+   - 12 of the 90 board-steps are longer, by 2-10 moves.
+   - On Hayden's five scrambles the same search at W=128000 (item 39) gave 4,017 / 3,219 MD = 1.248, inside this interval.
+     The better estimate for a random 10x10 is 1.255 (1.247-1.264), about 3 min per board.
+   - Elapsed 16:24-18:29, 2 h 05 min (runs 16:25:48-18:27:09).

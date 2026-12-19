@@ -137,8 +137,9 @@ import { parseBoard, isSolvable, manhattan, replay, isGoal, LET } from "./solver
 
 const $ = id => document.getElementById(id);
 // Width presets. The fast search (move-head prefilter, EXPERIMENTS.md item 38) scores about 1.2 x W positions per layer
-// instead of about 2.7 x W, so its presets are wider: about 1.75x, item 38's equal-time factor on the RX 9070 XT.
-const PRESETS_PLAIN = [100, 300, 1000, 4000], PRESETS_FAST = [200, 500, 1750, 7000], PREFILTER = 1.2;
+// instead of about 2.7 x W, so its presets are wider: 1.5x, about equal time in the browser (item 45: in WebGPU the
+// move-head network costs about 1.35x the plain one per position, so 1.75x took 1.10-1.23x the plain preset's time).
+const PRESETS_PLAIN = [100, 300, 1000, 4000], PRESETS_FAST = [150, 450, 1500, 6000], PREFILTER = 1.2;
 let PRESETS = PRESETS_PLAIN;
 let W = 300, ready = false, parsed = null, running = false, fastOK = false;
 const fastOn = () => fastOK && $("fast").checked !== false;

@@ -9,8 +9,8 @@ ONNX Runtime Web is loaded from jsDelivr; it uses WebGPU when the browser has it
 Fast search (default when `model_q.onnx` loads): `model_q.onnx` is the same network with its move head (v28h, EXPERIMENTS.md
 items 33 and 38; its scores are v28_joint's). The head predicts, from one evaluation of a position, how each of its four
 moves changes the score, so the search scores only each layer's best 1.2 x W children by that prediction (the prefilter of
-`beam_gpu.py --prefilter 1.2 --proxy head`) instead of all ~2.7 x W. The page's fast presets are 200 / 500 / 1750 / 7000 in
-place of 100 / 300 / 1000 / 4000. Unchecking "Fast search" gives the plain search with `model.onnx`. If `model_q.onnx`
+`beam_gpu.py --prefilter 1.2 --proxy head`) instead of all ~2.7 x W. The page's fast presets are 150 / 450 / 1500 / 6000 in
+place of 100 / 300 / 1000 / 4000 (1.5x: about equal time in the browser, item 45; 200 / 500 / 1750 / 7000 until Dec 18). Unchecking "Fast search" gives the plain search with `model.onnx`. If `model_q.onnx`
 cannot be loaded, the page offers the plain search only. Checked in Node with onnxruntime-node (CPU), 8 boards of 6x6 at
 W=300: plain 1,449 moves in total and prefiltered 1,451, the same totals as `beam_gpu.py` with v28_joint and with v28h
 `--prefilter 1.2 --proxy head`, with 0.48x the positions scored. Export: `python web/export_onnx_q.py
@@ -45,6 +45,7 @@ what the page shows before solving. "fast" = the fast search (move-head prefilte
 | 6x6, plain, Dec 18 | 1000 | | | | | 196, 6.2 s (5.3 s) |
 | 9x9, fast, Dec 18 | 200 | | | | | 488, 6.5 s (6.4 s) |
 | 9x9, fast, Dec 18 | 1000 | | | | | 492, 18.2 s (18.4 s) |
+| 9x9, fast, Dec 18 | 1500 | | | | | 486, 32.6 s (33.2 s) |
 | 9x9, fast, Dec 18 | 1750 | | | | | 486, 32.8 s (32.6 s) |
 | 6x6, fast, Dec 18 | 1750 | | | | | 196, 7.6 s (8.6 s) |
 | 6x6, CPU (WebAssembly), fast, Dec 18 | 200 | | | | | 202, 29.2 s (33.9 s) |

@@ -3969,3 +3969,7 @@ Baseline = `beam_baseline` (layered beam search, W=10000, K=14 endings table). S
    - One board per size says nothing about which search is shorter (9x9: fast W=1750 486, plain W=1000 494; 6x6 196 both).
      The dev-board numbers are item 43's.
    Elapsed 20:00-20:09.
+   Dec 18: fast presets changed to 1.5x (150 / 450 / 1500 / 6000; job 033); 9x9 fast W=1500: 486, 32.6 s (estimate 33.2 s;
+   replayed in the page and outside it). That is still 1.10x plain W=1000's 29.8 s: 1.2 x 1500 = 1,800 positions per layer
+   are still 2 network calls (q1024, 29.0 ms each, against q1152, 28.8 ms, at W=1750), so the narrower width saved no time
+   at 9x9.
